@@ -44,7 +44,12 @@ TRAVEL_UM = 4500                 # src/focus_dist.h FOCUS_TRAVEL_UM
 NF = 8
 INF = 0x700
 AP_END = 2645
-LC3 = round(512 * math.log2(1.8))            # 434 = f/1.8
+def lc3_for(fnum):
+    """Type 1 column 0's effective aperture, on the 512-per-stop scale."""
+    return round(512 * math.log2(fnum))
+
+
+LC3 = lc3_for(1.8)                           # 434 = f/1.8
 LC_REST = (1, 848, 1008, None, 3195, 0)
 MODEL = 0x9140
 VERSION = 0x0b
@@ -123,20 +128,20 @@ def select_av(focal):
     return 4096 + (256 * n) // 3
 
 
-def rows(focal, xpd):
+def rows(focal, xpd, lc3=LC3):
     t0_inf = [round(xpd * 15)] * 6
     t0_near = [round((xpd + TRAVEL_UM / 1000) * 15)] * 6
     k = 6 - 0.06 * min(max(focal, VIG_MIN), VIG_MAX)
     rise = 512 * math.log2(k)
-    t1 = [round(LC3 + rise * s) for s in SHAPE1]
-    t2 = [round(LC3 + rise * s) for s in SHAPE2]
+    t1 = [round(lc3 + rise * s) for s in SHAPE1]
+    t2 = [round(lc3 + rise * s) for s in SHAPE2]
     return t0_near, t0_inf, t1, t2, k
 
 
-def build(focal, xpd):
+def build(focal, xpd, lc3=LC3):
     fm10 = round(focal * 10)
     axis, _ = focus_axis(fm10)
-    t0n, t0i, t1, t2, _ = rows(focal, xpd)
+    t0n, t0i, t1, t2, _ = rows(focal, xpd, lc3)
 
     def block(near, inf):
         return struct.pack('<5H', 1, 2, 0, 0, NF - 1) + struct.pack('<12H', *near, *inf)
@@ -145,7 +150,7 @@ def build(focal, xpd):
     ed += block(t0n, t0i) + block(t1, t1) + block(t2, t2)
     ed += block(t0n, t0i) + block(*YN_END_T1) + block(*YN_END_T2)
     cs = struct.pack('<4H', 1, NF, 2, 0) + struct.pack('<%dH' % NF, *axis) + struct.pack('<2H', 0, AP_END)
-    lc = struct.pack('<6H', *(LC3 if v is None else v for v in LC_REST))
+    lc = struct.pack('<6H', *(lc3 if v is None else v for v in LC_REST))
     body = b''.join(t + struct.pack('<HI', 8, len(d)) + d
                     for t, d in ((b'ED', ed), (b'CS', cs), (b'LC', lc)))
     f = b'LF' + struct.pack('<HIII', 16, len(body) + 4, VERSION, MODEL) + body
@@ -179,7 +184,7 @@ def show(focal, xpd):
     print('LC[3] %d = f/%.3f' % (LC3, 2 ** (LC3 / 512)))
 
 
-def write_table(prefix):
+def write_table(prefix, fnum):
     """--table --write PREFIX: emit PREFIX.h and PREFIX.c, the 28 focal-coded
     presets src/lens_cfg.c serves.  The dial code, the focal and the name
     travel with each optical file so the firmware keeps them in step."""
@@ -217,7 +222,7 @@ def write_table(prefix):
         assert abs(math.log2(f_code / (fl / 10))) <= 1 / 6, (fl, hex(av))
         assert av not in seen_av, (fl, hex(av), seen_av)
         seen_av.add(av)
-        f = build(fl, auto_xpd(fl))
+        f = build(fl, auto_xpd(fl), lc3_for(fnum))
         c.append('\t{ 0x%04Xu, %du, "%d mm", {' % (av, fl, fl))
         c.append(c_array(f))
         c.append('\t} },')
@@ -277,6 +282,9 @@ def main():
                     '(default: auto_xpd)')
     ap.add_argument('--table', action='store_true',
                     help='write the 28 lens presets to --write PREFIX.h/.c')
+    ap.add_argument('--fnumber', type=float, default=1.8,
+                    help='effective aperture that type 1 column 0 declares '
+                         '(A/B experiment against the hunting signature)')
     ap.add_argument('--bin', help='write the raw file here')
     ap.add_argument('--name', help='print a complete C array definition with this name')
     ap.add_argument('--write', metavar='OPTICAL_FILE_C', help='replace optical_file[] in this source')
@@ -288,7 +296,7 @@ def main():
     if a.table:
         if not a.write:
             ap.error('--table needs --write PREFIX')
-        write_table(a.write)
+        write_table(a.write, a.fnumber)
         return
     if a.focal is None:
         ap.error('--focal is required')

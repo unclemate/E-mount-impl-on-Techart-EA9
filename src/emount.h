@@ -389,15 +389,11 @@ uint16_t em_defocus_scale(void);
  * (aperture_value.md).  Read one straight off:
  *
  *     AV = (value - 4096) / 256        F = 2^(AV / 2)
- *     0x11C0 = 4544 -> AV = 1.75 -> F = 2^0.875 = f/1.834
+ *     0x1300 = 4864 -> AV = 3 -> F = f/2.8
  *
  * The high byte alone is legible: 0x11 = 17, and 17 - 0x10 = 1 = AV's whole
  * part, so the whole stops read off the top byte and the low byte is the
- * fraction of a stop.  f/1.4 is 0x1100, f/2.0 is 0x1200, f/2.8 is 0x1300.
- *
- * 0x11C0 is chosen rather than a rounder number because it lands EXACTLY on
- * the coarser descriptor grid below -- descriptor 0x16, which converts back
- * to 4544 with no rounding -- so the two encodings agree to the bit.
+ * fraction of a stop.  f/1.2 is 0x10AA, f/1.4 is 0x1100, f/2.8 is 0x1300.
  *
  * The OTHER encoding, the Canon-convention descriptor of message 0x05
  * pl[44..59], is derived from these by EM_AV_DESC (emount_packets.c) rather
@@ -405,31 +401,36 @@ uint16_t em_defocus_scale(void);
  * disagree.  It is the coarser of the two at 1/8 stop, so a value that is not
  * a multiple of 32 above 4096 rounds when it goes there.
  *
- * THE MINIMUM IS f/6.3, FIXED (user's, 2026-11-26).  An adapter with no iris
- * has no range: the transmission is f/1.8 whatever the body commands.  The
- * range exists so the body can be set to f/2.5 ... f/5.6, the apertures that
- * select a lens entry (lens_cfg.c); f/6.3 is the next third-stop past them.
- * It used to follow the configuration -- the highest set entry's aperture,
- * or f/1.8 for a single lens -- and no longer does.
+ * THE WHOLE RANGE IS THE SELECTION CHANNEL (user's, 2026-12-06).  An adapter
+ * with no iris has no range to drive, but the body's aperture dial is the one
+ * input channel it has, so the declared range opens far enough to cover every
+ * dial stop: each one selects a lens entry (lens_table.c) -- the dial is set
+ * to focal / 10, on the nearest third stop, f/1.4 for the 14 mm through
+ * f/32 for the 320 mm.  f/1.2, one stop below the 14 mm's f/1.4, selects no
+ * lens: it is reserved as the hardware-version switch (lens_cfg.c), which is
+ * why the maximum sits there rather than at f/1.4.
  *
  * The stock's f/90 was TRIED and hung start-up (NOTES.md 89).
  *
- * WHY f/1.8 AND NOT f/2.0.  It used to be f/2.0, the stock's own boot value.
- * It moved with an f/1.8 slot B type-1 row this build once sent in message
- * 0x28; that row is gone (the A7 IV ignores type 1 there, see EM_SLOT_B_TYPE0),
- * and f/1.8 stayed.
+ * WHY THE MAX IS A DIAL STOP AND NOT A LENS'S NUMBER.  It used to be 0x11C0,
+ * f/1.834, the Yongnuo 50 DF's own value, chosen because it lands EXACTLY on
+ * the coarser descriptor grid below -- descriptor 0x16, which converts back
+ * to 4544 with no rounding -- so the two encodings agreed to the bit.  The
+ * dial stops do not land on that grid (EM_AV_DESC rounds), and reporting the
+ * dial as a selector beats bit-exact descriptors no lens ever reads.
  *
  * Four bytes of the descriptor block now differ from a stock LM-EA9 --
- * pl[44], pl[46], pl[51] take descriptor 0x16 instead of 0x18, and pl[52] is
- * the maximum instead of the stock's f/90.  The test enumerates exactly those
- * four and checks every other byte against a stock literal. */
-#define EM_APERTURE_MAX  0x11C0u        /* f/1.8 -- 0x05 pl[44], pl[51]; 0x08 pl[0..1] */
-#define EM_APERTURE_MIN  0x1555u        /* f/6.3 -- 0x05 pl[52]; 0x08 pl[2..3]          */
+ * pl[44], pl[46], pl[51] take the maximum's descriptor instead of 0x18, and
+ * pl[52] is the minimum instead of the stock's f/90.  The test enumerates
+ * exactly those four and checks every other byte against a stock literal. */
+#define EM_APERTURE_MAX  0x10AAu        /* f/1.2 -- 0x05 pl[44], pl[51]; 0x08 pl[0..1]; the hw-version switch */
+#define EM_APERTURE_MIN  0x1A00u        /* f/32 -- 0x05 pl[52]; 0x08 pl[2..3]          */
+#define EM_HW_SWITCH_AV  0x10AAu        /* == EM_APERTURE_MAX; named for the lens_cfg.c match */
 
 /* An aperture value (256 x AV + 4096) as message 0x05's descriptor byte: 1/8
  * stop, 0x08 = f/1.0, rounded to nearest. */
 #define EM_AV_DESC(av) ((uint8_t)(((av) - 4096u + 16u) / 32u + 8u))
-#define EM_APERTURE_NOW  0x11C0u        /* f/1.8 -- the templates' 0x05 pl[0..3], 0x1B */
+#define EM_APERTURE_NOW  0x10AAu        /* f/1.2 -- the templates' 0x05 pl[0..3], 0x1B */
 
 /* The aperture the body last commanded on message 0x1B, and how many of those
  * frames have arrived (em_focus_n).  Recorded rather than obeyed: this device

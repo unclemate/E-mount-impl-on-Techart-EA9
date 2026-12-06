@@ -61,11 +61,10 @@ namespace EA9Updater
         public static string Failed { get { return T("Failed: {0}", "失败：{0}"); } }
 
         // ---- dialogs
-        public static string Confirm { get { return T(
-            "The firmware will now be written to the adapter with this configuration:\n\n{0}\n" +
+        public static string ConfirmPlain { get { return T(
+            "The firmware will now be written to the adapter.\n" +
             "Do not unplug the USB cable or close this window until it finishes.",
-            "即将按以下配置把固件写入转接环：\n\n{0}\n" +
-            "写入完成前，请勿拔下 USB 线，也不要关闭本窗口。"); } }
+            "即将把固件写入转接环。\n写入完成前，请勿拔下 USB 线，也不要关闭本窗口。"); } }
         public static string Success { get { return T(
             "The firmware was written successfully.\n\nUnplug the USB cable now.",
             "固件写入成功。\n\n现在请拔下 USB 线。"); } }

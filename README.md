@@ -245,7 +245,7 @@ against a real camera unless the note says otherwise.
 | 1.2 | Servo control logic | ✅ | **Where it differs from the stock servo.** The stock runs a cascade — remaining distance → target speed through a four-rung staircase, then velocity error → duty through an incremental PID — at 11 ms per step, with no feedforward, a duty floor that climbs when nothing moves, and a flat 300 ms hold at the end of every move. This one keeps the cascade, because measurement said the structure was right, and changes five things: the staircase becomes a **continuous profile** (speed proportional to remaining distance, no rungs to jump between); the step rate goes to **5 ms**; a **feedforward term** computes the drive that produces the wanted speed instead of making the integrator earn it, which is what fixes small moves; there is **no derivative term** (the feedforward covers what it did, without amplifying encoder noise); and a move **ends when it arrives** — in position *and* slow enough that the coast cannot carry it back out — rather than after a fixed 300 ms. Every constant is measured on the adapter: speed gain, driven and coasting time constants, friction, breakaway spread, stopping distance. The loop this replaces stalled on small corrections and overshot large ones by 334–555 counts; this one lands within **12 counts (3 protocol units) worst case** and has not stalled in over 200 commanded moves. |
 
 | 2 | **Aperture** | | |
-| 2.1 | Use the aperture dial to set the lens focal length | ❌ | The adapter cannot know what M lens is mounted, but the camera's aperture dial is a free input channel the user could use to tell it. Not implemented — the adapter currently reports a **fixed 50 mm** to every camera. |
+| 2.1 | Use the aperture dial to set the lens focal length | ✅ | The camera's aperture dial is the lens selector: 28 presets from 14 to 320 mm, one per selectable third stop f/1.4–f/32, generated into the image (`src/lens_table.c`). Set the dial to focal ÷ 10, nearest third stop — f/2.8 for a 28 mm, f/5.0 for a 50 mm. See §4.4. |
 
 ---
 
@@ -400,13 +400,32 @@ you know what to look for.
 
 | What | Constant | Ships as |
 | --- | --- | --- |
-| **Focal length** | `EM_FOCAL_MM10` | `500` = 50.0 mm |
-| **Aperture, maximum** | `EM_APERTURE_MAX` | `0x11C0` = f/1.8 |
-| **Aperture, minimum** | `EM_APERTURE_MIN` | `0x11C0` = f/1.8 |
-| **Aperture, current** | `EM_APERTURE_NOW` | `0x11C0` = f/1.8 |
+| **Boot focal length** | `LENS_DEFAULT_IDX` | `11` = the 50 mm preset of `lens_table[]` |
+| **Aperture, maximum** | `EM_APERTURE_MAX` | `0x10AA` = f/1.2, the hardware-version switch |
+| **Aperture, minimum** | `EM_APERTURE_MIN` | `0x1A00` = f/32 |
+| **Aperture, current** | `EM_APERTURE_NOW` | `0x10AA` = f/1.2 |
 | **Optical data, slot A** | `EM_SLOT_A` | `00 00 00 00 00 00` (none) |
 | **Optical data, slot B type 0** | `EM_SLOT_B_TYPE0` | `24 e1 f6 f6 f6 f5` |
-| **Optical data, slot B type 1** | `EM_SLOT_B_TYPE1` | `d1 d0 d5 e8 e9 ef` |
+
+**The lens presets are generated data, not constants to edit** —
+`tools/gen_optical.py --table --write src/lens_table` writes
+`src/lens_table.c`: 28 entries, one per selectable third stop, each with its
+dial code, focal length, name, and the optical file built from the focal
+length and the exit pupil `auto_xpd()` picks. To carry your own set, edit
+`LENS_FOCALS` (or the exit pupils) in the generator, regenerate, rebuild.
+
+> **The aperture dial is a selector, not an exposure control.** Every stop
+> from f/1.4 to f/32 picks a lens entry; only f/1.2 does not — it switches
+> the hardware version (below). The lens's own ring sets the real aperture.
+
+**Switching lenses:** dial focal ÷ 10, nearest third stop — f/2.8 for a
+28 mm, f/5.0 for a 50 mm — and take one shot; the adapter re-attaches as
+that lens. Upgrading from a 2.3–2.5 build forgets the saved lens selection
+once (the saved row meant a different table).
+
+**The hardware-version switch:** dial f/1.2 and take one shot — the adapter
+re-attaches running the other XDETECT power-off behaviour (v1 ↔ v2, saved in
+flash; it ships as v2). Leaving f/1.2 and returning re-arms the switch.
 
 **Focal length** is millimetres × 10, and it goes into every field that carries
 one. It is the number the camera displays *and* the one written to the
@@ -414,26 +433,24 @@ photograph's EXIF.
 
 **The three apertures** are all on the same scale, `256 × AV + 4096`, where
 `AV = 2·log₂(F)`. A Leica M lens has an aperture ring the adapter cannot read
-and cannot move, so all three ship at the same value: the honest report is one
-fixed aperture with no range for the body to drive. Set them to your lens's
-maximum aperture — and see the note below, because the optical row has to move
-with them. If you would rather report a range, the maximum and minimum
-are the two ends of it and the current value is what the body meters with.
+and cannot move, so the honest report is one fixed aperture with no range for
+the body to drive — the range exists so the dial reaches every selection code
+(above), and its ends are the maximum (f/1.2) and the minimum (f/32).
 
-**The three optical rows** are written as six comma-separated bytes, without
+**The optical rows** are written as six comma-separated bytes, without
 braces. They describe the lens's pupil geometry — slot A is where
 across the frame the correction curves are sampled, slot B type 0 is the pupil
-magnification (exit-pupil distance ÷ focal length) and slot B type 1 is the
-pupil size. Six bytes each, in the protocol's own block-float encoding, which
+magnification (exit-pupil distance ÷ focal length). Six bytes each, in the
+protocol's own block-float encoding, which
 is described in `E-mount-protocol-re/docs/optical_data.md`. They are what a
 body uses to correct off-axis phase detection, which is the failure this whole
 project started from: the stock adapter sends no slot A at all, a fixed slot B
 inherited from the Canon lens it impersonates, and a message 0x28 slot B that
 is the wrong row type for that field.
 
-Slot A goes into messages 0x05 and 0x28. The two slot B rows go to one message
-each — type 0 into message 0x05, type 1 into message 0x28 — because that is the
-type each message is supposed to carry.
+Slot A goes into messages 0x05 and 0x28, slot B type 0 into message 0x05.
+(A slot B type 1 row was once sent in message 0x28; the A7 IV ignores type 1
+there, so it is gone — see `EM_SLOT_B_TYPE0` in `src/emount.h`.)
 
 **Slot B type 1 and the aperture have to agree.** `value[0] × F` is the same
 constant ≈ 0.0998 for every lens measured, so that row encodes an f-number as

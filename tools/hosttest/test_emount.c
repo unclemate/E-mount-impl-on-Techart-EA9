@@ -10,7 +10,11 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 #include "board.h"
+#include "cfg.h"
+#include "lens_cfg.h"
+#include "lens_table.h"
 #include "emount.h"
 #include "optical_file.h"
 #include "emount_packets.h"
@@ -30,6 +34,8 @@ extern int      host_fix_checksum;
 extern uint32_t host_millis;
 extern uint32_t host_us;
 void host_body_frame(const uint8_t *frame, uint16_t len);
+void host_cfg_reset(void);
+unsigned host_cfg_inject_raw(uint32_t type, uint32_t value);
 void host_frame_sync(void);
 int  host_cs_released(void);
 
@@ -574,7 +580,7 @@ int main(void)
 
 	/* --- the status frames are never sent as stored ------------------- */
 	{
-		const uint8_t MAXD = 0x16, MIND = 0x33;   /* EM_APERTURE_MAX f/1.8, MIN f/6.3 */
+		const uint8_t MAXD = 0x0D, MIND = 0x58;   /* EM_APERTURE_MAX f/1.2, MIN f/32 */
 		const struct { const uint8_t *f; uint16_t off; uint8_t want; } PATCH[] = {
 			{ em_msg_06, 0x20, 0x6C },
 			{ em_msg_06, 0x21, 0x02 }, { em_msg_06, 0x22, 0x00 },
@@ -1003,13 +1009,14 @@ int main(void)
 			}
 		}
 
-		/* The descriptor block: f/1.8 wide open, f/6.3 the minimum
-		 * (fixed, emount.h), and never all zero -- a build that zeroed it was shown as F1.0
-		 * by an a9 II and refused autofocus (EA9.md §8). */
+		/* The descriptor block: f/1.2 wide open, f/32 the minimum
+		 * (emount.h -- the dial's whole range is the selection
+		 * channel), and never all zero -- a build that zeroed it was
+		 * shown as F1.0 by an a9 II and refused autofocus (EA9.md §8). */
 		{
 			static const struct { uint8_t off, want; } D[] = {
-				{ 0x32, 0x16 }, { 0x34, 0x16 }, { 0x36, 0xA0 },
-				{ 0x39, 0x16 }, { 0x3A, 0x33 }, { 0x41, 0x01 },
+				{ 0x32, 0x0D }, { 0x34, 0x0D }, { 0x36, 0xA0 },
+				{ 0x39, 0x0D }, { 0x3A, 0x58 }, { 0x41, 0x01 },
 			};
 			unsigned k;
 
@@ -2883,6 +2890,141 @@ int main(void)
 	if (sent_overflow) {
 		fail("the transmit log overflowed by %d frame(s) -- every index "
 		     "into it after that point is stale", sent_overflow);
+	}
+
+	/* --- lens selection: the dial picks the entry (lens_cfg.c) --------
+	 *
+	 * Runs last: lens_cfg_boot rewrites the lens identity in the
+	 * messages, and every section above asserts the boot defaults. */
+	{
+		/* The 28 presets, code and focal: the generator's table, here
+		 * as literals so a generator regression cannot test itself. */
+		static const struct { uint16_t av, mm; } PRESET[] = {
+			{ 0x1100, 14 }, { 0x1155, 16 }, { 0x11AA, 18 },
+			{ 0x1200, 20 }, { 0x1255, 22 }, { 0x12AA, 25 },
+			{ 0x1300, 28 }, { 0x1355, 32 }, { 0x13AA, 35 },
+			{ 0x1400, 40 }, { 0x1455, 45 }, { 0x14AA, 50 },
+			{ 0x1500, 56 }, { 0x1555, 63 }, { 0x15AA, 71 },
+			{ 0x1600, 80 }, { 0x1655, 90 }, { 0x16AA, 100 },
+			{ 0x1700, 110 }, { 0x1755, 130 }, { 0x17AA, 140 },
+			{ 0x1800, 160 }, { 0x1855, 180 }, { 0x18AA, 200 },
+			{ 0x1900, 220 }, { 0x1955, 250 }, { 0x19AA, 280 },
+			{ 0x1A00, 320 },
+		};
+		unsigned k;
+
+		host_cfg_reset();
+
+		/* The table itself: codes strictly rising, each matching the
+		 * preset it sits on -- the dial matches exactly, so one wrong
+		 * code is one dead entry. */
+		if (LENS_TABLE_N != sizeof(PRESET) / sizeof(PRESET[0])) {
+			fail("lens_table has %u entries, expected %u",
+			     (unsigned)LENS_TABLE_N,
+			     (unsigned)(sizeof(PRESET) / sizeof(PRESET[0])));
+		}
+		for (k = 0; k < LENS_TABLE_N && k < sizeof(PRESET) / sizeof(PRESET[0]); k++) {
+			if (lens_table[k].select_av != PRESET[k].av
+			    || lens_table[k].focal_mm != PRESET[k].mm) {
+				fail("lens_table[%u] is code %#06x focal %u, "
+				     "expected %#06x / %u", k,
+				     lens_table[k].select_av,
+				     lens_table[k].focal_mm,
+				     PRESET[k].av, PRESET[k].mm);
+			}
+			if (k && lens_table[k - 1].select_av
+			                >= lens_table[k].select_av) {
+				fail("lens_table[%u] code not above [%u]'s", k,
+				     k - 1);
+			}
+			/* The optical file must be a real one, or the body
+			 * gets the fallback (optical_file[]) unnoticed. */
+			if (lens_table[k].optical[0] != 'L'
+			    || lens_table[k].optical[1] != 'F') {
+				fail("lens_table[%u] (%u mm) has no LF optical "
+				     "file", k, lens_table[k].focal_mm);
+			}
+		}
+
+		/* Boot with nothing saved: the 50 mm default, hardware v2. */
+		lens_cfg_boot();
+		if (em_focal_mm10 != 500u) {
+			fail("bare boot reports focal %u, expected 500",
+			     em_focal_mm10);
+		}
+		if (lens_cfg_hw_version() != 2u) {
+			fail("bare boot hardware version %u, expected 2",
+			     lens_cfg_hw_version());
+		}
+
+		/* Dialing f/2.8 selects the 28 mm -- after the capture ends
+		 * and the restart re-boots the entry, which is what the
+		 * host has instead of a lens restart. */
+		lens_cfg_request(0x1300);
+		lens_cfg_commit();
+		lens_cfg_boot();
+		if (em_focal_mm10 != 280u) {
+			fail("f/2.8 dial reports focal %u, expected 280",
+			     em_focal_mm10);
+		}
+		/* The odd anchor: f/2.5 is 0x12AA, and it is the 25 mm's. */
+		lens_cfg_request(0x12AA);
+		lens_cfg_commit();
+		lens_cfg_boot();
+		if (em_focal_mm10 != 250u) {
+			fail("f/2.5 dial reports focal %u, expected 250",
+			     em_focal_mm10);
+		}
+
+		/* A row under the OLD fourcc must be ignored, not read as an
+		 * index into the new table: a field device's saved 'LENS'
+		 * row meant the old 8-entry block, where 6 was the 50 mm --
+		 * in the new table 6 is the 32 mm. */
+		{
+			host_cfg_reset();
+			host_cfg_inject_raw(CFG_FOURCC('L', 'E', 'N', 'S'), 6);
+			lens_cfg_boot();
+			if (em_focal_mm10 != 500u) {
+				fail("old 'LENS' row chosen: focal %u, expected "
+				     "the 500 default", em_focal_mm10);
+			}
+		}
+
+		/* THE f/1.2 SWITCH.  One armed request + commit flips v2 ->
+		 * v1 and persists; a second request without the dial leaving
+		 * f/1.2 must not flip again; leaving and returning does. */
+		host_cfg_reset();
+		lens_cfg_boot();
+		lens_cfg_request(EM_HW_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_hw_version() != 1u) {
+			fail("f/1.2 switch left hardware version %u, expected 1",
+			     lens_cfg_hw_version());
+		}
+		lens_cfg_request(EM_HW_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_hw_version() != 1u) {
+			fail("holding f/1.2 flipped again, to %u",
+			     lens_cfg_hw_version());
+		}
+		lens_cfg_request(0x1300);
+		lens_cfg_request(EM_HW_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_hw_version() != 2u) {
+			fail("second f/1.2 visit left hardware version %u, "
+			     "expected 2", lens_cfg_hw_version());
+		}
+		lens_cfg_boot();
+		if (lens_cfg_hw_version() != 2u) {
+			fail("saved hardware version did not survive boot: %u",
+			     lens_cfg_hw_version());
+		}
+		if (em_focal_mm10 != 280u) {
+			fail("the switch boot disturbed the lens choice: "
+			     "focal %u, expected the dialed 28 mm (280)",
+			     em_focal_mm10);
+		}
+		host_cfg_reset();
 	}
 
 	printf("%d frames sent, %u received, %d failure(s)\n",

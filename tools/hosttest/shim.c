@@ -5,6 +5,7 @@
  */
 #include <stdint.h>
 #include <string.h>
+#include <assert.h>
 #include "board.h"
 #include "em_uart.h"
 #include "em_eic.h"
@@ -320,8 +321,73 @@ void host_cs_edge(int level)
 	if (cs_cb) cs_cb(level);
 }
 
-/* lens_cfg.c is not linked: no lens entry is ever chosen, the hardware
- * switch never arms. */
-volatile uint8_t lens_changed;
-volatile uint8_t lens_hw_toggle;
-void lens_cfg_request(uint16_t av) { (void)av; }
+/* lens_cfg.c IS linked now, with a RAM stand-in for its flash cfg rows
+ * (src/cfg.c): same type tag + doubled value shape, keyed by the u32 type.
+ * host_cfg_reset() empties the store between scenarios. */
+#define HOST_CFG_ROWS 8
+static uint32_t host_cfg_row[HOST_CFG_ROWS][3];
+
+void host_cfg_reset(void)
+{
+	memset(host_cfg_row, 0, sizeof host_cfg_row);
+}
+
+/* Plants a raw row, e.g. one under the retired 'LENS' fourcc, so a test can
+ * prove the firmware ignores it. */
+unsigned host_cfg_inject_raw(uint32_t type, uint32_t value)
+{
+	unsigned i = 0;
+
+	assert(host_cfg_row[i][0] == 0);
+	host_cfg_row[i][0] = type;
+	host_cfg_row[i][1] = value;
+	host_cfg_row[i][2] = value;
+	return i;
+}
+
+int cfg_read(uint32_t type, uint32_t *value)
+{
+	unsigned i;
+
+	for (i = 0; i < HOST_CFG_ROWS; i++) {
+		if (host_cfg_row[i][0] == type
+		    && host_cfg_row[i][1] == host_cfg_row[i][2]) {
+			*value = host_cfg_row[i][1];
+			return 1;
+		}
+	}
+	return 0;
+}
+
+void cfg_write(uint32_t type, uint32_t value)
+{
+	unsigned i;
+
+	for (i = 0; i < HOST_CFG_ROWS; i++) {
+		if (host_cfg_row[i][0] == type) {
+			break;
+		}
+	}
+	if (i == HOST_CFG_ROWS) {
+		for (i = 0; i < HOST_CFG_ROWS; i++) {
+			if (host_cfg_row[i][0] == 0) {
+				break;
+			}
+		}
+		assert(i < HOST_CFG_ROWS);
+	}
+	host_cfg_row[i][0] = type;
+	host_cfg_row[i][1] = value;
+	host_cfg_row[i][2] = value;
+}
+
+void cfg_clear(uint32_t type)
+{
+	unsigned i;
+
+	for (i = 0; i < HOST_CFG_ROWS; i++) {
+		if (host_cfg_row[i][0] == type) {
+			host_cfg_row[i][0] = 0;
+		}
+	}
+}

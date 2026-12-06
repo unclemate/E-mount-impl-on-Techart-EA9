@@ -139,6 +139,20 @@ namespace EA9Updater
                                Margin = new Padding(3, 8, 12, 8) };
         }
 
+        // The status line; problems the user must act on are shown in red.
+        void Say(Func<string> text, bool problem = false)
+        {
+            statusText = text;
+            status.Text = text();
+            status.ForeColor = problem ? Color.FromArgb(0xC0, 0x00, 0x00) : SystemColors.ControlText;
+        }
+
+        void SetDevice(Func<string> text)
+        {
+            deviceText = text;
+            device.Text = text();
+        }
+
         async void OnWrite(object sender, EventArgs e)
         {
             if (MessageBox.Show(this, S.ConfirmPlain, Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) {

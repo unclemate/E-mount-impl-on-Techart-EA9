@@ -3024,6 +3024,26 @@ int main(void)
 			     "focal %u, expected the dialed 28 mm (280)",
 			     em_focal_mm10);
 		}
+		/* The latch must survive the restart: the flip raises XDETECT,
+		 * the body cuts power, and the cold boot reads the saved row --
+		 * where "the dial sits at f/1.2" has to be, or every shot at
+		 * f/1.2 toggles once more. */
+		host_cfg_reset();
+		lens_cfg_boot();
+		lens_cfg_request(EM_HW_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_hw_version() != 1u) {
+			fail("switch setup left hardware version %u, expected 1",
+			     lens_cfg_hw_version());
+		}
+		lens_cfg_boot();
+		lens_cfg_request(EM_HW_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_hw_version() != 1u) {
+			fail("the latch did not survive the restart: cold boot "
+			     "with the dial at f/1.2 flipped again, to %u",
+			     lens_cfg_hw_version());
+		}
 		host_cfg_reset();
 	}
 

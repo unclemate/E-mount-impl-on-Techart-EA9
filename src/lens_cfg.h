@@ -11,9 +11,11 @@
  * default (LENS_DEFAULT_IDX, the 50 mm), and that is saved.
  *
  * THE HARDWARE VERSION is a runtime setting, also in flash (CFG_TYPE_HW):
- * it picks the XDETECT shutdown path (main.c).  v1 and v2 differ in how the
- * pin must sit at power-off; the user switches on the camera by dialing
- * f/1.2 (EM_HW_SWITCH_AV) and taking a shot -- see lens_cfg_request.
+ * v1 mechanisms have no margin at infinity, so homing takes the lowest
+ * reading of the drive instead of where the mechanism comes to rest, and
+ * every wake is a cold start (main.c).  The user switches on the camera by
+ * dialing f/1.2 (EM_HW_SWITCH_AV) and taking a shot -- see
+ * lens_cfg_request.
  */
 #ifndef LENS_CFG_H
 #define LENS_CFG_H

@@ -29,8 +29,17 @@ void lens_cfg_boot(void)
 	uint32_t idx = LENS_DEFAULT_IDX;
 	uint32_t hw;
 
-	if (cfg_read(CFG_TYPE_HW, &hw) && (hw == 1u || hw == 2u)) {
-		g_hw_version = (uint8_t)hw;
+	/* Bit 8 is the switch latch: the dial was last seen at f/1.2.  Saved
+	 * with the version because the flip restarts the adapter (XDETECT
+	 * up, body cuts power) -- a RAM-only latch would die there, and
+	 * every shot at f/1.2 would toggle once more. */
+	if (cfg_read(CFG_TYPE_HW, &hw) && ((hw & 0xFFu) == 1u
+	                                   || (hw & 0xFFu) == 2u)) {
+		g_hw_version = (uint8_t)(hw & 0xFFu);
+		g_hw_seen    = (uint8_t)((hw >> 8) & 1u);
+	} else {
+		g_hw_version = 2u;
+		g_hw_seen    = 0u;
 	}
 	if (!cfg_read(CFG_TYPE_LENS, &idx) || idx >= LENS_TABLE_N) {
 		idx = LENS_DEFAULT_IDX;
@@ -72,7 +81,8 @@ void lens_cfg_commit(void)
 {
 	if (lens_hw_toggle) {
 		g_hw_version = (uint8_t)(g_hw_version == 1u ? 2u : 1u);
-		cfg_write(CFG_TYPE_HW, g_hw_version);
+		g_hw_seen    = 1;
+		cfg_write(CFG_TYPE_HW, (uint32_t)g_hw_version | 0x100u);
 		lens_hw_toggle = 0;
 	}
 	lens_cfg_select(g_sel_idx);

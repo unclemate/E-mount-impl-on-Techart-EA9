@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <string.h>
 #include <assert.h>
+#include <stdlib.h>
+#include <stdio.h>
 #include "board.h"
 #include "em_uart.h"
 #include "em_eic.h"

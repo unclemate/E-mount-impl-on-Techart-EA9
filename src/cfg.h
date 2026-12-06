@@ -10,7 +10,7 @@
  * blank row (all 0xFF), a write cut off by power loss, or a row of another
  * type all read as "not set".  Read it back with
  *
- *   ea9flash.py --dump 0x1c000:0x300
+ *   ea9flash.py --dump 0x1c000:0x400
  *
  * Rows: 0 unused (an old HOME), 1 LENS, 2 HOME, 3 HW.
  */

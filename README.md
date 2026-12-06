@@ -452,12 +452,12 @@ Slot A goes into messages 0x05 and 0x28, slot B type 0 into message 0x05.
 (A slot B type 1 row was once sent in message 0x28; the A7 IV ignores type 1
 there, so it is gone — see `EM_SLOT_B_TYPE0` in `src/emount.h`.)
 
-**Slot B type 1 and the aperture have to agree.** `value[0] × F` is the same
+**Slot B type 0 and the aperture have to agree.** `value[0] × F` is the same
 constant ≈ 0.0998 for every lens measured, so that row encodes an f-number as
-surely as the aperture constants do. As shipped they agree — the row is a real
-f/1.8 row and the apertures declare f/1.8. If you change one, rescale the other
-by the ratio of the f-numbers, or the adapter describes two different lenses to
-the same body.
+surely as the aperture constants do. The generated lens table builds both from
+the same focal length, so they cannot drift apart; if you hand-edit one,
+rescale the other by the ratio of the f-numbers, or the adapter describes two
+different lenses to the same body.
 
 ### 4.5 If something goes wrong
 

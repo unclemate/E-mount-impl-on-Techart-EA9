@@ -439,19 +439,12 @@ uint16_t em_defocus_scale(void);
 extern volatile uint16_t em_aperture_req;
 
 /* The aperture reported as current: EM_APERTURE_MAX, then whatever 0x1B last
- * asked for, until the first 0x0A after it ends the capture.  em_restart_due:
- * that 0x0A found a new lens entry chosen; the main loop restarts the lens
- * (main.c, lens_restart). */
+ * asked for, and it stays -- there is no reset back to wide open, the dial
+ * being the selection channel now.  em_restart_due: that 0x0A found a new
+ * lens entry chosen or the f/1.2 hardware switch armed; the main loop
+ * restarts the lens (main.c, lens_restart). */
 extern uint16_t em_aperture_now;
 extern volatile uint8_t em_restart_due;
-
-/* THE BODY'S APERTURE SETTING, BACK TO WIDE OPEN (lens_aperture_control.md).
- * em_ap_reset_due: set at boot, and by the 0x0A that ends a capture shot at
- * anything but EM_APERTURE_MAX; cleared once message 0x03 asks for
- * EM_APERTURE_MAX (main.c, aperture_reset).  Until then 0x05 reports the
- * aperture ring at f/1.8, em_ap_manual(1); after, at A, em_ap_manual(0). */
-extern volatile uint8_t em_ap_reset_due;
-void em_ap_manual(uint8_t on);
 
 /* ------------------------------------------------------------------------
  * MESSAGE 0x08's REQUEST -- captured whole, and the capability bit in it.

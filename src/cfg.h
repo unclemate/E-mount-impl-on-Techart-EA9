@@ -12,7 +12,7 @@
  *
  *   ea9flash.py --dump 0x1c000:0x300
  *
- * Rows: 0 unused (an old HOME), 1 LENS, 2 HOME.
+ * Rows: 0 unused (an old HOME), 1 LENS, 2 HOME, 3 HW.
  */
 #ifndef CFG_H
 #define CFG_H
@@ -24,8 +24,14 @@
 /* Raw 14-bit encoder reading at the infinity end stop. */
 #define CFG_TYPE_HOME   CFG_FOURCC('H', 'O', 'M', 'E')
 
-/* The lens configuration entry in use, 0..7 (lens_cfg.h). */
-#define CFG_TYPE_LENS   CFG_FOURCC('L', 'E', 'N', 'S')
+/* The lens preset in use, an index into lens_table[] (lens_cfg.h).  Was
+ * 'LENS' over the old 8-entry updater block; rekeyed so a field device's
+ * old row -- an index into a different table -- is never reinterpreted. */
+#define CFG_TYPE_LENS   CFG_FOURCC('L', 'E', 'N', '2')
+
+/* The hardware version the user chose, 1 or 2 (lens_cfg.h, the f/1.2
+ * switch).  Absent reads as 2. */
+#define CFG_TYPE_HW     CFG_FOURCC('H', 'W', 'V', '2')
 
 /* 1 and *value set if a valid record exists, else 0. */
 int  cfg_read(uint32_t type, uint32_t *value);

@@ -12,6 +12,8 @@ static uint32_t cfg_addr(uint32_t type)
 		return NVM_CFG_BASE + 2u * NVM_ROW_SIZE;
 	case CFG_TYPE_LENS:
 		return NVM_CFG_BASE + 1u * NVM_ROW_SIZE;
+	case CFG_TYPE_HW:
+		return NVM_CFG_BASE + 3u * NVM_ROW_SIZE;
 	default:
 		return 0;
 	}

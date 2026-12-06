@@ -159,50 +159,17 @@ static const uint8_t  FOCUS_PAGE[] = { 20, 21, 22, 23, 29, 0, 1, 2, 4 };
  * trail answers it. */
 #define NORM_PAGE       31u
 
-/* THE LENS RESTART, after the 0x0A that ends a capture with a switch, or
- * shot at f/6.3 (emount.c).
- * Save the new entry -- clearing HOME first if f/6.3 asked -- then raise
- * XDETECT so the body sees the lens removed and attaches it again from cold, loading it -- expected, not yet
- * measured.  The flash writes stall the CPU for a few ms; nothing is owed
- * the body between that 0x0A and the restart. */
+/* THE LENS RESTART, after the 0x0A that ends a capture that chose another
+ * lens entry or armed the f/1.2 hardware switch (emount.c).
+ * Save the new entry and version, then raise XDETECT so the body sees the
+ * lens removed and attaches it again from cold, loading it -- expected, not
+ * yet measured.  The flash writes stall the CPU for a few ms; nothing is
+ * owed the body between that 0x0A and the restart. */
 static void lens_restart(void)
 {
 	em_restart_due = 0;
 	lens_cfg_commit();
 	PORT->Group[0].OUTSET.reg = 1u << EM_PIN_XDETECT;
-}
-
-/* THE BODY'S APERTURE SETTING, BACK TO WIDE OPEN: the aperture ring is
- * reported at f/1.8 until message 0x03 asks for EM_APERTURE_MAX, then back
- * at A.  A ring position, unlike a step, does not depend on which way the
- * body counts.
- *
- * At most AP_RESET_MS with the ring at f/1.8: a body that ignores it is
- * then left at A rather than held at f/1.8.  The next capture that ends
- * away from wide open tries again. */
-#define AP_RESET_MS 1000u
-
-static uint8_t  g_ap_manual;    /* the ring is reported at f/1.8 */
-static uint32_t g_ap_manual_t;  /* millis() when it was first reported */
-
-static void aperture_reset(void)
-{
-	if (em_m03_n == 0) {
-		return;                 /* no 0x03 yet: nothing to judge by */
-	}
-	if (em_m03_aperture > EM_APERTURE_MAX
-	    && (!g_ap_manual
-	        || (uint32_t)(millis() - g_ap_manual_t) < AP_RESET_MS)) {
-		if (!g_ap_manual) {
-			g_ap_manual   = 1;
-			g_ap_manual_t = millis();
-		}
-		em_ap_manual(1);
-	} else {
-		em_ap_manual(0);
-		g_ap_manual     = 0;
-		em_ap_reset_due = 0;
-	}
 }
 
 /* The normal-class histogram, at most once.
@@ -2376,8 +2343,6 @@ int main(void)
 		 * takes a restart, and that waits for everything else. */
 		if (em_restart_due) {
 			lens_restart();
-		} else if (em_ap_reset_due) {
-			aperture_reset();
 		}
 	}
 }

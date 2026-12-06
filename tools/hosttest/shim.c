@@ -320,7 +320,8 @@ void host_cs_edge(int level)
 	if (cs_cb) cs_cb(level);
 }
 
-/* lens_cfg.c is not linked: no lens entry is ever chosen. */
+/* lens_cfg.c is not linked: no lens entry is ever chosen, the hardware
+ * switch never arms. */
 volatile uint8_t lens_changed;
-volatile uint8_t lens_home_clear;
+volatile uint8_t lens_hw_toggle;
 void lens_cfg_request(uint16_t av) { (void)av; }

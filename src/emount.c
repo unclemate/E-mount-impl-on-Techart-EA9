@@ -261,7 +261,6 @@ volatile uint16_t em_scan_unit_n[2];
 volatile uint16_t em_aperture_req;
 uint16_t          em_aperture_now = EM_APERTURE_MAX;
 volatile uint8_t  em_restart_due;
-volatile uint8_t  em_ap_reset_due = 1;
 static uint8_t    g_m1b_open;    /* a 0x1B arrived; the next 0x0A ends the capture */
 volatile uint16_t em_m03_aperture;
 volatile uint16_t em_m03_n;
@@ -1194,18 +1193,14 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		/* THE FIRST 0x0A AFTER A 0x1B ENDS THE CAPTURE.  The A7 IV
 		 * sends 00 00 at capture start, before 0x1B, and its usual
 		 * field mask at capture end (0x3b37e0 / 0x3b38d4), so the
-		 * payload is not what marks the end.  Back to wide open, and
-		 * if 0x1B chose another entry, the restart that loads it; if
-		 * it asked for f/6.3, the restart that clears HOME. */
+		 * payload is not what marks the end.  If 0x1B chose another
+		 * entry or armed the hardware switch, the restart loads it;
+		 * the aperture stays whatever was last commanded -- the dial
+		 * is the selection channel now, nothing to reset it to. */
 		if (g_m1b_open) {
-			g_m1b_open      = 0;
-			em_aperture_now = EM_APERTURE_MAX;
-			put_aperture_now();
-			if (lens_changed || lens_home_clear) {
+			g_m1b_open = 0;
+			if (lens_changed || lens_hw_toggle) {
 				em_restart_due = 1;
-			}
-			if (em_aperture_req != EM_APERTURE_MAX) {
-				em_ap_reset_due = 1;
 			}
 		}
 		if (rx[1] >= 11u && rx[6] == 0x00u && rx[7] == 0x00u) {
@@ -2316,15 +2311,6 @@ static void status05_row_index(void)
 	g_row_next[0] = g_row_req[0];
 	g_row_next[1] = g_row_req[1];
 	__enable_irq();
-}
-
-/* The lens's aperture ring: at f/1.8 (on) or at A (off), in message 0x05
- * pl[17..19]. */
-void em_ap_manual(uint8_t on)
-{
-	em_msg_05[EM05_IRIS_MANUAL]     = on ? (uint8_t)(EM_APERTURE_MAX & 0xFFu) : 0x00u;
-	em_msg_05[EM05_IRIS_MANUAL + 1] = on ? (uint8_t)(EM_APERTURE_MAX >> 8) : 0x00u;
-	em_msg_05[EM05_IRIS_MANUAL + 2] = on ? 0x01u : 0x00u;
 }
 
 /* The status half of em_poll, on its own. */

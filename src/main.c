@@ -2358,8 +2358,12 @@ int main(void)
 		}
 
 		/* LAST, and only when nothing above has work: a new lens entry
-		 * takes a restart, and that waits for everything else. */
-		if (em_restart_due) {
+		 * takes a restart, and that waits for everything else.  The
+		 * calibration window's restart rides here too -- a closed
+		 * window restarts at once, not at the next capture end: a
+		 * half-press pan sends no 0x0A until the shutter is
+		 * released, and the sweep would hang mid-candidate. */
+		if (em_restart_due || lens_cal_restart) {
 			lens_restart();
 		}
 	}

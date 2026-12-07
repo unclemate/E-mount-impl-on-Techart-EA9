@@ -18,7 +18,8 @@ SLOT = 0x800
 MAGIC = 0x544F5250            # "PROT", src/trail.h EM_DIAG_MAGIC
 FORMAT = 6                    # EM_DIAG_FORMAT
 CAL_TAG = 0x004C4143          # "CAL\0"
-STATUS = {0: "scored", 1: "INVALID", 2: "retries exhausted"}
+STATUS = {0: "scored", 1: "INVALID", 2: "retries exhausted",
+          3: "JOURNAL FULL -- the winner was NOT saved"}
 
 
 def windows(blob):

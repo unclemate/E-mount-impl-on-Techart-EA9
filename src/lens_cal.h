@@ -56,16 +56,23 @@ void lens_cal_tick(uint32_t ms);
  * later. */
 int lens_cal_window_open(void);
 
-/* Set when a window closed and its result is persisted: main's restart
- * path should restart the lens so the next candidate is served. */
+/* Set when a window closed and its result is persisted in RAM: main's
+ * loop sees it through em_restart_due and runs lens_restart, which
+ * flushes (below) and then raises XDETECT. */
 extern volatile uint8_t lens_cal_restart;
+
+/* The deferred flash writes (see lens_cal.c: the close runs in the
+ * chip-select interrupt and must not erase there).  Call from main
+ * context -- lens_restart does, before raising XDETECT; it also emits
+ * the debug-trail page. */
+void lens_cal_flush(void);
 
 /* What one scoring window saw, for the debug trail (main.c writes the CAL
  * page); NULL in every configuration that does not want it. */
 struct lens_cal_report {
 	uint16_t focal, candidate, score;
 	uint16_t moves, aborts, retargets, flips, stops;
-	uint8_t  status;        /* 0 scored, 1 INVALID, 2 retries exhausted */
+	uint8_t  status;        /* 0 scored, 1 INVALID, 2 retries exhausted, 3 journal full */
 };
 extern void (*lens_cal_report_cb)(const struct lens_cal_report *r);
 

@@ -193,6 +193,9 @@ static void cal_page(const struct lens_cal_report *r)
 static void lens_restart(void)
 {
 	em_restart_due = 0;
+	/* the calibration sweep's deferred writes go to flash here, in main
+	 * context, before the power cut -- never from the frame interrupt */
+	lens_cal_flush();
 	lens_cfg_commit();
 	PORT->Group[0].OUTSET.reg = 1u << EM_PIN_XDETECT;
 }

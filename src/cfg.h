@@ -10,7 +10,7 @@
  * blank row (all 0xFF), a write cut off by power loss, or a row of another
  * type all read as "not set".  Read it back with
  *
- *   ea9flash.py --dump 0x1c000:0x400
+ *   ea9flash.py --dump 0x1c000:0x1000   (the whole 16-row region, incl. CAL/CALR)
  *
  * Rows: 0 unused (an old HOME), 1 LENS, 2 HOME, 3 HW, 4 CAL (the exit-pupil
  * sweep in flight), 5 CALR (the per-focal results journal).
@@ -62,9 +62,10 @@ void cfg_clear(uint32_t type);
 int  cfg_read2(uint32_t type, uint32_t *v1, uint32_t *v2);
 void cfg_write2(uint32_t type, uint32_t v1, uint32_t v2);
 
-/* The CALR journal.  put appends {focal, value} to the row (latest wins);
- * get scans for the last entry of `focal`, 0 = none. */
-void cfg_cal_put(uint16_t focal, uint16_t value);
+/* The CALR journal.  put appends {focal, value} to the row (latest wins)
+ * and returns 1; 0 = the row is full -- the caller must surface that,
+ * not swallow it.  get scans for the last entry of `focal`, 0 = none. */
+int  cfg_cal_put(uint16_t focal, uint16_t value);
 int  cfg_cal_get(uint16_t focal, uint16_t *value);
 
 /* ---- the hardware port (nvm.c on the chip, shim.c on the host) ----

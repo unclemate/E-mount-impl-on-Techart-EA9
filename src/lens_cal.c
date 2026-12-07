@@ -30,6 +30,19 @@ static uint16_t s_best;         /* the best value so far */
 static uint16_t s_best_score;
 static uint16_t s2[2];          /* the stage-2 refinements, frozen at entry */
 
+/* Flash writes are deferred to lens_cal_flush(): close_window runs in the
+ * chip-select interrupt (emount.c on_cs_edge -> em_rx_drain), and an erase
+ * there stalls the CPU for milliseconds -- frames are lost, exactly in the
+ * AF-C session being scored.  The main loop's restart path flushes before
+ * raising XDETECT (main.c lens_restart), where flash writes are already
+ * sanctioned. */
+static uint8_t  s_flush_state;  /* the sweep row changed: cfg_write2 due */
+static uint8_t  s_flush_fin;    /* the sweep finished: journal + clear due */
+static uint8_t  s_jrnl_full;    /* the journal row had no room */
+static uint8_t  s_rep_pending;  /* a window closed: report due */
+static uint8_t  s_rep_status;
+static uint16_t s_rep_cand;     /* the candidate the closed window served */
+
 /* The window. */
 static uint8_t  win_open;
 static uint8_t  win_timed;      /* the first tick after opening starts it */
@@ -44,22 +57,25 @@ void (*lens_cal_report_cb)(const struct lens_cal_report *r);
 
 static uint16_t candidate(uint8_t idx);
 
-static void report(uint8_t status)
+/* Emit the closed window to the debug trail -- called from flush(), in
+ * main context, like every other page write. */
+static void report_emit(void)
 {
-	if (lens_cal_report_cb) {
+	if (s_rep_pending && lens_cal_report_cb) {
 		struct lens_cal_report r;
 
 		r.focal      = s_focal;
-		r.candidate  = candidate(s_idx);
-		r.score      = (uint16_t)(s_best == candidate(s_idx) ? s_best_score : 0xFFFFu);
+		r.candidate  = s_rep_cand;
+		r.score      = s_best_score;
 		r.moves      = moves;
 		r.aborts     = aborts;
 		r.retargets  = retargets;
 		r.flips      = flips;
 		r.stops      = stops;
-		r.status     = status;
+		r.status     = s_jrnl_full ? 3u : s_rep_status;
 		lens_cal_report_cb(&r);
 	}
+	s_rep_pending = 0;
 }
 
 static uint16_t candidate(uint8_t idx)
@@ -98,11 +114,12 @@ static void freeze_stage2(void)
 	s2[1] = (uint16_t)(s_best + 100u <= 4095u ? s_best + 100u : 4095u);
 }
 
-/* The schedule is exhausted: journal the winner, clear the row, stop. */
+/* The schedule is exhausted: flag the journal write (flush does it), clear
+ * the in-flight row, stop.  A sweep that never scored a window journals
+ * nothing -- its s_best is still the entry default, a guess. */
 static void finish(void)
 {
-	cfg_cal_put(s_focal, s_best);
-	cfg_clear(CFG_TYPE_CAL);
+	s_flush_fin = 1;
 	sweep = 0;
 	lens_cal_restart = 1;
 }
@@ -127,6 +144,8 @@ static void close_window(void)
 	uint16_t cand = candidate(s_idx);
 
 	win_open = 0;
+	s_rep_cand = cand;
+	s_rep_pending = 1;
 	if (moves < MIN_MOVES) {
 		/* INVALID: the same candidate is served again; three of
 		 * these in a row advance unscored, so a focal the user
@@ -137,10 +156,10 @@ static void close_window(void)
 		} else if (s_retries >= MAX_RETRIES) {
 			finish();
 		} else {
-			persist();
 			/* same candidate: no restart is needed */
 		}
-		report(s_retries == 0 ? 2u : 1u);
+		s_flush_state = 1;
+		s_rep_status = s_retries == 0 ? 2u : 1u;
 		return;
 	}
 
@@ -160,10 +179,11 @@ static void close_window(void)
 	s_idle = 0;
 	if (!advance()) {
 		finish();
+		s_rep_status = 0u;
 		return;
 	}
-	persist();
-	report(0u);
+	s_flush_state = 1;
+	s_rep_status = 0u;
 	lens_cal_restart = 1;
 }
 
@@ -195,6 +215,27 @@ void lens_cal_boot(void)
 	persist();
 }
 
+/* The deferred flash writes, called from main context: the restart path
+ * (main.c lens_restart) before raising XDETECT, so a finished sweep is
+ * in flash before the body cuts the power. */
+void lens_cal_flush(void)
+{
+	if (s_flush_state) {
+		s_flush_state = 0;
+		persist();
+	}
+	if (s_flush_fin) {
+		s_flush_fin = 0;
+		if (s_best_score != SCORE_CAP) {
+			if (!cfg_cal_put(s_focal, s_best)) {
+				s_jrnl_full = 1;
+			}
+		}
+		cfg_clear(CFG_TYPE_CAL);
+	}
+	report_emit();
+}
+
 int lens_cal_entry(uint16_t av)
 {
 	if (av != EM_CAL_AV || sweep) {
@@ -214,7 +255,7 @@ int lens_cal_entry(uint16_t av)
 	win_timed = 0;
 	moves = aborts = retargets = flips = stops = 0;
 	have_target = 0;
-	persist();
+	s_flush_state = 1;
 	return 1;
 }
 

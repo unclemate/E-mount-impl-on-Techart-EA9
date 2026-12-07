@@ -2990,6 +2990,7 @@ int main(void)
 			lens_cal_tick(1000u + 20u * i);
 		}
 		lens_cal_tick(11001);
+		lens_cal_flush();
 		if (!cfg_read2(CFG_TYPE_CAL, &s1, &s2) || s2 != 50u) {
 			/* 8 accepted moves; directions up, down, up: 2
 			 * flips -> (2*2)*100/8 = 50. */
@@ -3024,13 +3025,14 @@ int main(void)
 			lens_cal_tick(1000u + 20u * i);
 		}
 		lens_cal_tick(11001);
+		lens_cal_flush();
 		cfg_read2(CFG_TYPE_CAL, &s1, &s2);
 		if (lens_cal_window_open()) {
 			fail("lens_cal score: the window did not close at 10 s");
 		}
 		if (!(s2 == 190u && served == 650u)) {
 			fail("lens_cal score: state %08x score %u served %u, "
-			     "expected 650 served and 170 recorded",
+			     "expected 650 served and 190 recorded",
 			     (unsigned)s1, (unsigned)s2, served);
 		}
 	}
@@ -3054,6 +3056,7 @@ int main(void)
 			lens_cal_note_move(4100);
 			lens_cal_tick(1000);
 			lens_cal_tick(11001);
+			lens_cal_flush();
 			lens_cal_boot();        /* next boot */
 		}
 		lens_cal_boot();
@@ -3084,6 +3087,7 @@ int main(void)
 				lens_cal_tick(1000u + 20u * i);
 			}
 			lens_cal_tick(11001);
+			lens_cal_flush();
 			lens_cal_boot();        /* next boot */
 		}
 		/* stage 1: 650 500 900 1200 1600; stage 2 around the
@@ -3122,6 +3126,7 @@ int main(void)
 		lens_cal_boot();
 		lens_cfg_request(0x14AA);
 		lens_cal_entry(EM_CAL_AV);
+		lens_cal_flush();
 		for (boot = 0; boot < 21; boot++) {
 			lens_cal_boot();
 		}
@@ -3245,6 +3250,33 @@ int main(void)
 		(void)cw;
 	}
 
+	/* (i1) a sweep that never scored persists nothing: finish() with
+	 * only INVALID windows must not journal the entry default. */
+	{
+		unsigned i;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		lens_cal_entry(EM_CAL_AV);
+		lens_cal_flush();
+		for (i = 0; i < 21; i++) {          /* 7 candidates x 3 retries */
+			lens_cal_note_move(4000);
+			lens_cal_note_move(4100);
+			lens_cal_tick(1000);
+			lens_cal_tick(11001);
+			lens_cal_flush();
+			lens_cal_boot();
+		}
+		if (cfg_cal_get(50, &(uint16_t){0})) {
+			fail("lens_cal finish: an unscored sweep journaled "
+			     "the default 650");
+		}
+		if (lens_cal_effective_type0(50) != 0u) {
+			fail("lens_cal finish: an unscored sweep left a value");
+		}
+	}
+
 	/* ---- emount wiring: the 0x04 stream feeds the calibration window,
 	 * the f/32 capture enters the sweep, the restart rides em_restart_due.
 	 *
@@ -3306,8 +3338,18 @@ int main(void)
 			fail("wiring: the window did not close after 10 s");
 		}
 		cfg_read2(CFG_TYPE_CAL, &s1, &s2);
+		/* the close does NOT write flash from the frame context (an
+		 * erase there stalls the CPU and eats frames): the row
+		 * advances only when the main loop flushes, which the
+		 * restart path (lens_restart) does before raising XDETECT. */
+		if (((s1 >> 9) & 7u) != 0u) {
+			fail("wiring: the close wrote flash in frame context "
+			     "(state %08x)", (unsigned)s1);
+		}
+		lens_cal_flush();
+		cfg_read2(CFG_TYPE_CAL, &s1, &s2);
 		if (((s1 >> 9) & 7u) != 1u) {
-			fail("wiring: the window did not advance the candidate "
+			fail("wiring: the flush did not advance the candidate "
 			     "(state %08x)", (unsigned)s1);
 		}
 		if (lens_cal_effective_type0(50) != 500u
@@ -3319,11 +3361,28 @@ int main(void)
 		/* the restart path (main.c) boots the calibration again. */
 		lens_cal_boot();
 		if (lens_cal_restart || lens_cal_effective_type0(50) != 500u) {
-			fail("wiring: the boot after the close did not take the "
+			fail("wiring: the boot after the flush did not take the "
 			     "next candidate");
 		}
 		em_restart_due = 0;
 		host_millis = 0;
+	}
+
+	/* (i2b) the entry gesture also defers its flash write: nothing is
+	 * in flash until the flush. */
+	{
+		uint32_t a = 0, b = 0;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cal_entry(EM_CAL_AV);
+		if (cfg_read2(CFG_TYPE_CAL, &a, &b)) {
+			fail("wiring: the entry wrote flash in frame context");
+		}
+		lens_cal_flush();
+		if (!cfg_read2(CFG_TYPE_CAL, &a, &b)) {
+			fail("wiring: the flush lost the entry");
+		}
 	}
 
 	/* A full transmit log makes every `sent[before + 1]` read a stale

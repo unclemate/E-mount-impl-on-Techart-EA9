@@ -30,6 +30,9 @@ uint8_t lens_cfg_hw_version(void);
  * was shooting when a gesture fired (the calibration sweep binds to it). */
 uint16_t lens_cfg_selected_focal_mm(void);
 
+/* The entry this boot applied (lens_cfg_boot), for the optical patch. */
+uint8_t lens_cfg_booted_idx(void);
+
 /* Reads the saved hardware version and entry, applies the entry.  Before
  * em_init, which copies it into the messages. */
 void lens_cfg_boot(void);

@@ -47,6 +47,8 @@
 #include "focus_map.h"
 #include "focus_dist.h"
 #include "lens_cfg.h"
+#include "lens_cal.h"
+#include "optical_patch.h"
 #include "trail.h"
 #include "vdd.h"
 
@@ -1606,6 +1608,7 @@ static uint8_t focus_retarget(int32_t *target)
 	g_last_target = c.target;
 	g_move_target = want;
 	*target = want;
+	lens_cal_note_retarget();
 	return 1;
 }
 
@@ -2058,6 +2061,10 @@ static void focus_exec(const struct em_focus_cmd *c)
 		 * a Drive did, that one reports when IT finishes. */
 		g_focus_aborts++;
 		if (g_abort_by_stop) {
+			/* only a body Stop cut a segment: the calibration
+			 * score's abort term (lens_cal.h), not the wider
+			 * replacement count the trail keeps. */
+			lens_cal_note_abort();
 			em_post_event(EM_REC_STOP, 0x01u);
 		}
 	} else if (!g_leg_silent) {
@@ -2163,6 +2170,10 @@ int main(void)
 	em_set_powerdown_handler(powerdown_signal);
 
 	lens_cfg_boot();
+	/* the calibration sweep state, then the optical file it may patch
+	 * (a boot is the only writer: the restart path is a power cycle) */
+	lens_cal_boot();
+	optical_patch_build(lens_cfg_booted_idx());
 	em_init();
 	em_set_move34_handler(focus_plan34);
 	/* The nearest distance the full extension reaches, at the declared

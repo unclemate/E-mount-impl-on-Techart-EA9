@@ -40,9 +40,9 @@
 
 /* Per-focal calibration winners, an append-only journal: entries of two
  * words, {focal u16, value u16}, the latest entry for a focal winning.
- * The row is erased once and then only appended to -- NOR programming
- * clears bits, so an append needs no erase and a torn entry reads as
- * blank. */
+ * No type word -- the entries describe themselves, from word 0.  The row
+ * is erased once and then only appended to -- NOR programming clears
+ * bits, so an append needs no erase and a torn entry reads as blank. */
 #define CFG_TYPE_CALRES CFG_FOURCC('C', 'A', 'L', 'R')
 
 /* 1 and *value set if a valid record exists, else 0. */

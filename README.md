@@ -245,7 +245,7 @@ against a real camera unless the note says otherwise.
 | 1.2 | Servo control logic | ✅ | **Where it differs from the stock servo.** The stock runs a cascade — remaining distance → target speed through a four-rung staircase, then velocity error → duty through an incremental PID — at 11 ms per step, with no feedforward, a duty floor that climbs when nothing moves, and a flat 300 ms hold at the end of every move. This one keeps the cascade, because measurement said the structure was right, and changes five things: the staircase becomes a **continuous profile** (speed proportional to remaining distance, no rungs to jump between); the step rate goes to **5 ms**; a **feedforward term** computes the drive that produces the wanted speed instead of making the integrator earn it, which is what fixes small moves; there is **no derivative term** (the feedforward covers what it did, without amplifying encoder noise); and a move **ends when it arrives** — in position *and* slow enough that the coast cannot carry it back out — rather than after a fixed 300 ms. Every constant is measured on the adapter: speed gain, driven and coasting time constants, friction, breakaway spread, stopping distance. The loop this replaces stalled on small corrections and overshot large ones by 334–555 counts; this one lands within **12 counts (3 protocol units) worst case** and has not stalled in over 200 commanded moves. |
 
 | 2 | **Aperture** | | |
-| 2.1 | Use the aperture dial to set the lens focal length | ✅ | The camera's aperture dial is the lens selector: 28 presets from 14 to 320 mm, one per selectable third stop f/1.4–f/32, generated into the image (`src/lens_table.c`). Set the dial to focal ÷ 10, nearest third stop — f/2.8 for a 28 mm, f/5.0 for a 50 mm. See §4.4. |
+| 2.1 | Use the aperture dial to set the lens focal length | ✅ | The camera's aperture dial is the lens selector: 27 presets from 14 to 280 mm, one per selectable third stop f/1.4–f/28 (f/32 is the calibration entry, §4.4), generated into the image (`src/lens_table.c`). Set the dial to focal ÷ 10, nearest third stop — f/2.8 for a 28 mm, f/5.0 for a 50 mm. See §4.4. |
 
 ---
 
@@ -402,21 +402,45 @@ you know what to look for.
 | --- | --- | --- |
 | **Boot focal length** | `LENS_DEFAULT_IDX` | `11` = the 50 mm preset of `lens_table[]` |
 | **Aperture, maximum** | `EM_APERTURE_MAX` | `0x10AA` = f/1.2, the hardware-version switch |
-| **Aperture, minimum** | `EM_APERTURE_MIN` | `0x1A00` = f/32 |
+| **Aperture, minimum** | `EM_APERTURE_MIN` | `0x1A00` = f/32 — the calibration entry (`EM_CAL_AV`) |
+| **Calibration sweep, stage 1** | `lens_cal.c stage1[]` | `650 500 900 1200 1600` counts (~ exit pupil 40/31/56/75/100 mm) |
 | **Aperture, current** | `EM_APERTURE_NOW` | `0x10AA` = f/1.2 |
 | **Optical data, slot A** | `EM_SLOT_A` | `00 00 00 00 00 00` (none) |
 | **Optical data, slot B type 0** | `EM_SLOT_B_TYPE0` | `24 e1 f6 f6 f6 f5` |
 
 **The lens presets are generated data, not constants to edit** —
 `tools/gen_optical.py --table --write src/lens_table` writes
-`src/lens_table.c`: 28 entries, one per selectable third stop, each with its
+`src/lens_table.c`: 27 entries, one per selectable third stop, each with its
 dial code, focal length, name, and the optical file built from the focal
 length and the exit pupil `auto_xpd()` picks. To carry your own set, edit
 `LENS_FOCALS` (or the exit pupils) in the generator, regenerate, rebuild.
 
 > **The aperture dial is a selector, not an exposure control.** Every stop
-> from f/1.4 to f/32 picks a lens entry; only f/1.2 does not — it switches
-> the hardware version (below). The lens's own ring sets the real aperture.
+> from f/1.4 to f/28 picks a lens entry; only f/1.2 and f/32 do not — f/1.2
+> switches the hardware version (below), f/32 starts the exit-pupil
+> calibration. The lens's own ring sets the real aperture.
+
+**The exit-pupil calibration** teaches the body's phase-detect AF the
+lens's optical geometry: the optical file's type 0 rows (exit-pupil
+distance) decide which pupil calibration the body picks, and the right
+values are only found on the camera. Per focal length:
+
+1. Mount the lens and dial its preset; shoot normally once.
+2. Dial f/32 and take one picture — the sweep binds to the preset that
+   was active, and the adapter restarts. (`EM_CAL_AV`)
+3. Dial back to the preset. Seven boots follow; at each boot, hold
+   half-press in AF-C and pan continuously for ~10 s between two marked
+   objects at the test distance, keeping the focus points off-centre.
+   The adapter restarts itself after each scored window.
+4. After the seventh, the winner is saved in flash and served on every
+   later boot of that focal length (the `0x05`/`0x28`/`0x35` slot B rows
+   move with it). Re-running the gesture recalibrates that focal.
+
+A window with under six focus moves is invalid and retried (three
+retries then move on); a sweep left alone for 20 idle boots resolves
+itself to the best score so far. With a debug image,
+`python3 tools/cal_report.py dumps/<dump>.bin` prints each window's
+score. The calibration mode is opt-in: normal boots never sweep.
 
 **Switching lenses:** dial focal ÷ 10, nearest third stop — f/2.8 for a
 28 mm, f/5.0 for a 50 mm — and take one shot; the adapter re-attaches as

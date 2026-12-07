@@ -13,8 +13,8 @@ flips and stops, word 7 the status (0 scored, 1 INVALID, 2 retry-exhausted).
 import struct
 import sys
 
-PAGE = 512
-SLOT = 0x800
+PAGE = 64                     # 16 words -- the trail page stride
+SLOT = 0x800                  # 32 pages per slot
 MAGIC = 0x544F5250            # "PROT", src/trail.h EM_DIAG_MAGIC
 FORMAT = 6                    # EM_DIAG_FORMAT
 CAL_TAG = 0x004C4143          # "CAL\0"
@@ -56,21 +56,19 @@ def report(blob):
 
 
 def selftest():
-    page = bytearray(PAGE)
-    struct.pack_into("<16I", page, 0,
+    dump = bytearray(b"\xff" * SLOT)         # one erased slot
+    struct.pack_into("<16I", dump, 26 * PAGE,  # page 26, where lens_cal writes it
                      MAGIC, FORMAT, CAL_TAG,
-                     50 | (2 << 16),
+                     35 | (2 << 16),
                      190 | (10 << 16),
                      2 | (1 << 16),
                      4 | (1 << 16),
                      0, 0, 0, 0, 0, 0, 0, 0, 0)
-    dump = bytearray(b"\xff" * SLOT)         # one erased slot
-    dump[0:PAGE] = page
     lines = report(bytes(dump))
     assert len(lines) == 1, lines
-    assert "focal  50 mm candidate 2 -> scored score   190" in lines[0], lines
+    assert "focal  35 mm candidate 2 -> scored score   190" in lines[0], lines
     assert "(moves 10 aborts 2 retargets 1 flips 4 stops 1)" in lines[0], lines
-    page[9] = 1                              # a torn word: still decodes
+    dump[26 * PAGE + 30] = 1                 # a torn word: still decodes
     assert len(report(bytes(dump))) == 1
     print("cal_report selftest OK")
 

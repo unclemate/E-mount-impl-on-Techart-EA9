@@ -42,6 +42,7 @@ int  host_cs_released(void);
 
 #include "cfg.h"
 #include "lens_cal.h"
+#include "optical_patch.h"
 
 static int failures;
 
@@ -3130,6 +3131,118 @@ int main(void)
 		if (lens_cal_effective_type0(50) != 0u) {
 			fail("lens_cal idle: an unscored sweep left a value");
 		}
+	}
+
+	/* ---- optical_patch: the served RAM image ----
+	 *
+	 * Type 0 row offsets inside the 296-byte file, derived from the
+	 * generator's layout (ED data at 16+10, header 8, six 34-byte
+	 * blocks, values at block+10): block 0 is the type 0 pair, block 3
+	 * the end-marker's.  The test recomputes the check word the way
+	 * tools/gen_optical.py does. */
+	{
+		unsigned i;
+		uint32_t cw = 0;
+
+		host_cfg_reset();
+		lens_cal_boot();
+
+		/* (c) no calibration anywhere: the served file is the
+		 * table's, byte for byte, and slot B keeps p = 1.0. */
+		lens_cfg_request(0x14AA);
+		optical_patch_build(11);
+		if (memcmp(optical_patch_file(), lens_table[11].optical,
+		           296u) != 0) {
+			fail("optical_patch: an uncalibrated lens's file "
+			     "changed");
+		}
+		if (em_msg_05[EM05_SLOT_B] != 0x24
+		    || em_msg_28[EM28_SLOT_B] != 0x24
+		    || em_msg_35[EM35_SLOT_B] != 0x24) {
+			fail("optical_patch: slot B moved without a value "
+			     "(%02x %02x %02x)", em_msg_05[EM05_SLOT_B],
+			     em_msg_28[EM28_SLOT_B], em_msg_35[EM35_SLOT_B]);
+		}
+
+		/* (a) a journaled winner patches every type 0 row and the
+		 * check word. */
+		cfg_cal_put(50, 650);
+		optical_patch_build(11);
+		{
+			static const unsigned T0[4] = { OPT_T0_NEAR, OPT_T0_INF,
+			                                OPT_T0_END_NEAR,
+			                                OPT_T0_END_INF };
+			for (i = 0; i < 4; i++) {
+				unsigned w;
+
+				for (w = 0; w < 6; w++) {
+					uint16_t want = (i & 1) ? 650u : 717u;
+					uint16_t got = (uint16_t)(optical_patch_file()[T0[i] + 2u * w]
+					                        | optical_patch_file()[T0[i] + 2u * w + 1u] << 8);
+
+					if (got != want) {
+						fail("optical_patch: type 0 "
+						     "row %u word %u is %u, "
+						     "expected %u", i, w,
+						     got, want);
+					}
+				}
+			}
+			for (i = 0; i < 292u; i += 4) {
+				cw ^= (uint32_t)optical_patch_file()[i]
+				    | (uint32_t)optical_patch_file()[i + 1] << 8
+				    | (uint32_t)optical_patch_file()[i + 2] << 16
+				    | (uint32_t)optical_patch_file()[i + 3] << 24;
+			}
+			{
+				uint32_t stored = (uint32_t)optical_patch_file()[292]
+				                | (uint32_t)optical_patch_file()[293] << 8
+				                | (uint32_t)optical_patch_file()[294] << 16
+				                | (uint32_t)optical_patch_file()[295] << 24;
+
+				if (stored != cw) {
+					fail("optical_patch: check word %08x, "
+					     "expected %08x", stored, cw);
+				}
+			}
+		}
+		/* slot B: p = 650*16/50/256 = 0.8125 -> nibble 3 -> 0x23. */
+		if (em_msg_05[EM05_SLOT_B] != 0x23
+		    || em_msg_28[EM28_SLOT_B] != 0x23
+		    || em_msg_35[EM35_SLOT_B] != 0x23) {
+			fail("optical_patch: slot B not made consistent "
+			     "(%02x %02x %02x)", em_msg_05[EM05_SLOT_B],
+			     em_msg_28[EM28_SLOT_B], em_msg_35[EM35_SLOT_B]);
+		}
+
+		/* (b) an in-flight sweep serves the candidate, not the
+		 * journaled winner. */
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		lens_cal_entry(EM_CAL_AV);      /* candidate 650 */
+		cfg_cal_put(50, 700);           /* an older winner */
+		optical_patch_build(11);
+		{
+			unsigned got = optical_patch_file()[OPT_T0_INF]
+			             | optical_patch_file()[OPT_T0_INF + 1] << 8;
+
+			if (got != 650u) {
+				fail("optical_patch: a sweep in flight served "
+				     "%u, expected the candidate 650", got);
+			}
+		}
+
+		/* (d) the slot B byte at the extremes. */
+		if (optical_patch_slot_b(14, 1600) != 0x27
+		    || optical_patch_slot_b(280, 400) != 0x21
+		    || optical_patch_slot_b(50, 650) != 0x23) {
+			fail("optical_patch: slot B byte math wrong (%02x "
+			     "%02x %02x)", optical_patch_slot_b(14, 1600),
+			     optical_patch_slot_b(280, 400),
+			     optical_patch_slot_b(50, 650));
+		}
+		(void)cw;
 	}
 
 	/* A full transmit log makes every `sent[before + 1]` read a stale

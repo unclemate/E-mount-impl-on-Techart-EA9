@@ -3250,6 +3250,46 @@ int main(void)
 		(void)cw;
 	}
 
+	/* (i2c) A7M3-style entry: that body never sends 0x1B -- the dial
+	 * arrives through message 0x03's aperture request instead.  f/32
+	 * on the 0x03 channel plus a capture end must enter the sweep. */
+	{
+		uint8_t f[32];
+		uint16_t n = 16;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x13AA);       /* the 35 mm, dialed normally */
+		memset(f, 0, sizeof f);
+		f[0] = 0xF0;
+		f[1] = (uint8_t)n;
+		f[3] = 0x01;
+		f[4] = 0x80;
+		f[5] = 0x03;
+		f[11] = (uint8_t)EM_CAL_AV;     /* pl[5..6]: the dial at f/32 */
+		f[12] = (uint8_t)(EM_CAL_AV >> 8);
+		f[n - 1] = 0x55;
+		host_body_frame(f, n);
+		em_poll();
+		request(0x0A, 0x81, 0x00, 0x00);        /* capture end */
+		if (lens_cal_effective_type0(35) != 650u) {
+			fail("wiring: the 0x03-channel f/32 did not enter the "
+			     "sweep (served %u)",
+			     lens_cal_effective_type0(35));
+		}
+		/* and another dial code on 0x03 clears the armed gesture */
+		f[11] = 0xAA;
+		f[12] = 0x13;
+		host_body_frame(f, n);
+		em_poll();
+		request(0x0A, 0x82, 0x00, 0x00);
+		/* sweep already active: this must NOT restart entry -- check
+		 * it did not clear/re-enter by serving the same candidate */
+		if (lens_cal_effective_type0(35) != 650u) {
+			fail("wiring: the second capture disturbed the sweep");
+		}
+	}
+
 	/* (i1) a sweep that never scored persists nothing: finish() with
 	 * only INVALID windows must not journal the entry default. */
 	{

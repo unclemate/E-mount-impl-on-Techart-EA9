@@ -1208,22 +1208,21 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		 * entry or armed the hardware switch, the restart loads it;
 		 * the aperture stays whatever was last commanded -- the dial
 		 * is the selection channel now, nothing to reset it to. */
-		if (g_m1b_open) {
-			g_m1b_open = 0;
-			/* An f/32 capture (g_cal_seen, set at the 0x1B)
-			 * ends the capture into the calibration entry: it
-			 * clears a pending hw toggle itself, and the lens
-			 * restart serves the first candidate (lens_cal.h). */
-			if (g_cal_seen) {
-				g_cal_seen = 0;
-				if (lens_cal_entry(EM_CAL_AV)) {
-					em_restart_due = 1;
-				}
-			}
-			if (lens_changed || lens_hw_toggle
-			    || lens_cal_restart) {
+		/* An f/32 capture (g_cal_seen, armed by the f/32 code on
+		 * EITHER channel -- 0x1B, or 0x03 for bodies like the A7M3
+		 * that never send 0x1B) ends the capture into the
+		 * calibration entry: it clears a pending hw toggle itself,
+		 * and the lens restart serves the first candidate
+		 * (lens_cal.h). */
+		g_m1b_open = 0;
+		if (g_cal_seen) {
+			g_cal_seen = 0;
+			if (lens_cal_entry(EM_CAL_AV)) {
 				em_restart_due = 1;
 			}
+		}
+		if (lens_changed || lens_hw_toggle || lens_cal_restart) {
+			em_restart_due = 1;
 		}
 		if (rx[1] >= 11u && rx[6] == 0x00u && rx[7] == 0x00u) {
 		} else if (rx[1] >= 11u && rx[6] == 0xFFu && rx[7] == 0x7Fu) {
@@ -1293,6 +1292,10 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 	 * 6 header + 7 payload bytes needs 6 + 7 + 3 = 16. */
 	if (rx[3] != EM_CLASS_INIT && rx[5] == 0x03u && n >= 16) {
 		em_m03_aperture = (uint16_t)rx[11] | ((uint16_t)rx[12] << 8);
+		/* the dial on the 0x03 channel arms the same calibration
+		 * gesture the 0x1B does -- bodies like the A7M3 report the
+		 * dial only here */
+		g_cal_seen = (em_m03_aperture == EM_CAL_AV);
 		if (em_m03_n != 0xFFFFu) {
 			em_m03_n++;
 		}

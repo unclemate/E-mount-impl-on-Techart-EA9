@@ -3250,6 +3250,45 @@ int main(void)
 		(void)cw;
 	}
 
+	/* (i2d) a boot that resumes the sweep inside the refinement stage
+	 * must reconstruct the stage-2 candidates from the journaled best:
+	 * s2 is RAM-only, and a boot with a stale row used to serve
+	 * candidate 0 -- which the finish then journaled as the winner. */
+	{
+		uint32_t v1, v2;
+		uint16_t v = 0xFFFF;
+		unsigned i;
+
+		host_cfg_reset();
+		/* focal 50, idx 8 (the second refinement; stage 1 is now
+		 * seven candidates), best 650/51 */
+		v1 = 50u | (8u << 9) | (0u << 13) | (0u << 15) | (650u << 20);
+		v2 = 51u;
+		cfg_write2(CFG_TYPE_CAL, v1, v2);
+		lens_cal_boot();
+		if (lens_cal_effective_type0(50) != 750u) {
+			fail("lens_cal resume: a stage-2 boot serves %u, "
+			     "expected the recomputed refinement 750",
+			     lens_cal_effective_type0(50));
+		}
+		/* one scored window carries idx past the schedule: the
+		 * finish journals the winner, and it must not be 0. */
+		for (i = 0; i < 1; i++) {
+			lens_cal_note_move(4000);
+			lens_cal_note_move(4100);
+			lens_cal_note_move(4200);
+			lens_cal_tick(1000);
+			lens_cal_tick(11001);
+			lens_cal_flush();
+			lens_cal_boot();
+		}
+		cfg_cal_get(50, &v);
+		if (v == 0u || v == 0xFFFFu) {
+			fail("lens_cal resume: the journal took %u, expected "
+			     "750", v);
+		}
+	}
+
 	/* (i2c) A7M3-style entry: that body never sends 0x1B -- the dial
 	 * arrives through message 0x03's aperture request instead.  f/32
 	 * on the 0x03 channel plus a capture end must enter the sweep. */

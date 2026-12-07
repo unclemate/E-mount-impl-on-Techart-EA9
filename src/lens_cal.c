@@ -87,6 +87,9 @@ static void report_emit(void)
 
 static uint16_t candidate(uint8_t idx)
 {
+	if (idx >= SCHEDULE_N) {
+		return s_best;          /* finished: keep serving the best */
+	}
 	if (idx < STAGE1_N) {
 		return stage1[idx];
 	}
@@ -214,6 +217,13 @@ void lens_cal_boot(void)
 	unpack(v1, v2);
 	sweep = 1;
 	lens_cal_restart = 0;
+	if (s_idx >= STAGE1_N) {
+		/* the refinements are RAM-only; a boot that resumes the
+		 * sweep mid-stage-2 recomputes them from the best so far
+		 * -- without this the candidates served were 0, and a
+		 * finish journaled 0 as the winner (measured). */
+		freeze_stage2();
+	}
 	if (++s_idle > IDLE_BOOTS) {
 		/* left alone for too long: keep the best so far, if any
 		 * window ever scored, and stop. */

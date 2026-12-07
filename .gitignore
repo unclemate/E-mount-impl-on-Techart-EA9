@@ -20,3 +20,10 @@ artifacts/
 # artifacts/, needs a Ghidra project, and is unrelated to building or
 # debugging the rebuild.
 internal_tools/
+
+# ai agent ignores
+CLAUDE.md
+docs/superpowers
+
+# dumps
+dumps/

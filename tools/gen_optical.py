@@ -117,7 +117,7 @@ def auto_xpd(focal):
 # from f/1.4 to f/28.  The rule the user follows: set the camera's aperture
 # to focal / 10, on the nearest third stop.  f/32 (0x1A00) is not a preset:
 # it is the exit-pupil calibration entry gesture (src/lens_cal.h).
-LENS_FOCALS = (14, 16, 18, 20, 22, 25, 28, 32, 35, 40, 45, 50, 56, 63, 71, 80,
+LENS_FOCALS = (14, 16, 18, 20, 22, 25, 28, 32, 35, 40, 45, 50, 56, 63, 75, 80,
                90, 100, 110, 130, 140, 160, 180, 200, 220, 250, 280)
 
 # Hardware-calibrated type 0 values, overriding auto_xpd for these focals.

@@ -170,7 +170,12 @@ static void close_window(void)
 		return;
 	}
 
-	score = (4u * (uint32_t)aborts + 2u * (uint32_t)retargets
+	/* retargets are NOT in the score: two sweeps on the 35 mm scored
+	 * 650 at 211 and 900 at 207, and retargets (164 in one window)
+	 * dominate the faults while tracking the body's rhythm, not the
+	 * candidate -- they made the winner noise.  Oscillation (flips)
+	 * and Stop-cut aborts are what a wrong pupil declaration causes. */
+	score = (4u * (uint32_t)aborts
 	         + 2u * (uint32_t)flips + (uint32_t)stops) * 100u / moves;
 	if (moves > 200u) {
 		score += moves - 200u;

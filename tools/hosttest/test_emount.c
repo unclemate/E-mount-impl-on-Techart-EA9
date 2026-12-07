@@ -3000,7 +3000,8 @@ int main(void)
 	}
 
 	/* (a) the scoring vector: {moves 10, aborts 2, retargets 1,
-	 * flips 4, stops 1} -> faults 19, score 19*100/10 = 190. */
+	 * flips 4, stops 1} -> faults 17 (retargets are rhythm, not
+	 * candidate quality, and do not score), 17*100/10 = 170. */
 	{
 		static const uint16_t T[] = { 4000, 4100, 4020, 4120, 4020,
 		                              4120, 4220, 4320, 4420, 4520 };
@@ -3030,9 +3031,9 @@ int main(void)
 		if (lens_cal_window_open()) {
 			fail("lens_cal score: the window did not close at 10 s");
 		}
-		if (!(s2 == 190u && served == 650u)) {
+		if (!(s2 == 170u && served == 650u)) {
 			fail("lens_cal score: state %08x score %u served %u, "
-			     "expected 650 served and 190 recorded",
+			     "expected 650 served and 170 recorded",
 			     (unsigned)s1, (unsigned)s2, served);
 		}
 	}

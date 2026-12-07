@@ -424,7 +424,11 @@ uint16_t em_defocus_scale(void);
  * pl[52] is the minimum instead of the stock's f/90.  The test enumerates
  * exactly those four and checks every other byte against a stock literal. */
 #define EM_APERTURE_MAX  0x10AAu        /* f/1.2 -- 0x05 pl[44], pl[51]; 0x08 pl[0..1]; the hw-version switch */
-#define EM_APERTURE_MIN  0x1A00u        /* f/32 -- 0x05 pl[52]; 0x08 pl[2..3]          */
+#define EM_APERTURE_MIN  0x1A00u        /* f/32 -- 0x05 pl[52]; 0x08 pl[2..3]; stays even though the
+                                         * 27-preset table ends at f/28: the descriptor range is what
+                                         * lets the dial reach f/32 at all, and f/32 is the exit-pupil
+                                         * calibration entry code (src/lens_cal.h), not a preset */
+#define EM_CAL_AV        0x1A00u        /* == EM_APERTURE_MIN; named for the lens_cal.c match */
 #define EM_HW_SWITCH_AV  0x10AAu        /* == EM_APERTURE_MAX; named for the lens_cfg.c match */
 
 /* An aperture value (256 x AV + 4096) as message 0x05's descriptor byte: 1/8

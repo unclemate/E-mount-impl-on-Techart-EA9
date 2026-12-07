@@ -2897,8 +2897,9 @@ int main(void)
 	 * Runs last: lens_cfg_boot rewrites the lens identity in the
 	 * messages, and every section above asserts the boot defaults. */
 	{
-		/* The 28 presets, code and focal: the generator's table, here
-		 * as literals so a generator regression cannot test itself. */
+		/* The 27 presets, code and focal: the generator's table, here
+		 * as literals so a generator regression cannot test itself.
+		 * f/32 (0x1A00) is the calibration code, not a lens. */
 		static const struct { uint16_t av, mm; } PRESET[] = {
 			{ 0x1100, 14 }, { 0x1155, 16 }, { 0x11AA, 18 },
 			{ 0x1200, 20 }, { 0x1255, 22 }, { 0x12AA, 25 },
@@ -2909,7 +2910,6 @@ int main(void)
 			{ 0x1700, 110 }, { 0x1755, 130 }, { 0x17AA, 140 },
 			{ 0x1800, 160 }, { 0x1855, 180 }, { 0x18AA, 200 },
 			{ 0x1900, 220 }, { 0x1955, 250 }, { 0x19AA, 280 },
-			{ 0x1A00, 320 },
 		};
 		unsigned k;
 
@@ -2917,11 +2917,12 @@ int main(void)
 
 		/* The table itself: codes strictly rising, each matching the
 		 * preset it sits on -- the dial matches exactly, so one wrong
-		 * code is one dead entry. */
-		if (LENS_TABLE_N != sizeof(PRESET) / sizeof(PRESET[0])) {
-			fail("lens_table has %u entries, expected %u",
-			     (unsigned)LENS_TABLE_N,
-			     (unsigned)(sizeof(PRESET) / sizeof(PRESET[0])));
+		 * code is one dead entry.  27 entries, not 28: dropping the
+		 * 320 mm lens without also dropping its test literal is
+		 * exactly the drift this literal table exists to catch. */
+		if (LENS_TABLE_N != 27u) {
+			fail("LENS_TABLE_N is %u, expected 27",
+			     (unsigned)LENS_TABLE_N);
 		}
 		for (k = 0; k < LENS_TABLE_N && k < sizeof(PRESET) / sizeof(PRESET[0]); k++) {
 			if (lens_table[k].select_av != PRESET[k].av

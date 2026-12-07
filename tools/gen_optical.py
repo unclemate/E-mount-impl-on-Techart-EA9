@@ -108,11 +108,12 @@ def auto_xpd(focal):
     return 60
 
 
-# The focal lengths of the 28 lens presets, one per selectable third stop
-# from f/1.4 to f/32.  The rule the user follows: set the camera's aperture
-# to focal / 10, on the nearest third stop.
+# The focal lengths of the 27 lens presets, one per selectable third stop
+# from f/1.4 to f/28.  The rule the user follows: set the camera's aperture
+# to focal / 10, on the nearest third stop.  f/32 (0x1A00) is not a preset:
+# it is the exit-pupil calibration entry gesture (src/lens_cal.h).
 LENS_FOCALS = (14, 16, 18, 20, 22, 25, 28, 32, 35, 40, 45, 50, 56, 63, 71, 80,
-               90, 100, 110, 130, 140, 160, 180, 200, 220, 250, 280, 320)
+               90, 100, 110, 130, 140, 160, 180, 200, 220, 250, 280)
 
 
 def select_av(focal):

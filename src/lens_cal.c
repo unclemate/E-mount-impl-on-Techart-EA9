@@ -9,17 +9,24 @@
 #include "lens_cfg.h"
 
 #define WINDOW_MS    10000u
-#define MIN_MOVES    6u          /* fewer: INVALID, the candidate is retried */
+#define MIN_MOVES    3u          /* fewer: INVALID, the candidate is retried.  Was 6: an
+                                   * A7M3 half-press pan turns in only ~5 absolute
+                                   * targets per 10 s window, and every window read
+                                   * INVALID (measured, dumps/cal.bin 2026-12-07). */
 #define MAX_RETRIES  3u          /* INVALID x3 advances the candidate unscored */
 #define IDLE_BOOTS   20u         /* boots with no scored window: sweep dies */
-#define STAGE1_N     5u
-#define SCHEDULE_N   7u          /* stage 1 + two refinements */
+#define STAGE1_N     7u
+#define SCHEDULE_N   9u          /* stage 1 + two refinements */
 #define SCORE_CAP    0xFFFFu
 #define SENTINEL     0x7FFFu
 
 /* The stage-1 schedule, nearest the physical anchor first: ties in score
  * go to the earliest candidate, so the most plausible value wins them. */
-static const uint16_t stage1[STAGE1_N] = { 650, 500, 900, 1200, 1600 };
+/* Wider than the first sweep: the 35 mm round converged to 650 but the
+ * off-centre tracking stayed mediocre, so the optimum may sit outside
+ * the old bracket -- 300 counts is ~19 mm (a very short exit pupil),
+ * 2200 ~ 137 mm. */
+static const uint16_t stage1[STAGE1_N] = { 650, 500, 900, 1200, 1600, 300, 2200 };
 
 static uint8_t  sweep;          /* a sweep is in flight */
 static uint16_t s_focal;        /* the focal the sweep is bound to, mm */
@@ -91,9 +98,9 @@ static void persist(void)
 {
 	uint32_t v1 = (uint32_t)s_focal
 	            | (uint32_t)s_idx << 9
-	            | (uint32_t)s_retries << 12
-	            | (uint32_t)s_idle << 14
-	            | (uint32_t)s_best << 19;
+	            | (uint32_t)s_retries << 13
+	            | (uint32_t)s_idle << 15
+	            | (uint32_t)s_best << 20;
 
 	cfg_write2(CFG_TYPE_CAL, v1, s_best_score);
 }
@@ -101,10 +108,10 @@ static void persist(void)
 static void unpack(uint32_t v1, uint32_t v2)
 {
 	s_focal      = (uint16_t)(v1 & 0x1FFu);
-	s_idx        = (uint8_t)((v1 >> 9) & 7u);
-	s_retries    = (uint8_t)((v1 >> 12) & 3u);
-	s_idle       = (uint8_t)((v1 >> 14) & 31u);
-	s_best       = (uint16_t)((v1 >> 19) & 0x7FFu);
+	s_idx        = (uint8_t)((v1 >> 9) & 0xFu);
+	s_retries    = (uint8_t)((v1 >> 13) & 3u);
+	s_idle       = (uint8_t)((v1 >> 15) & 31u);
+	s_best       = (uint16_t)((v1 >> 20) & 0x7FFu);
 	s_best_score = (uint16_t)v2;
 }
 

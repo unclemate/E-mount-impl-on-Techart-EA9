@@ -403,7 +403,7 @@ you know what to look for.
 | **Boot focal length** | `LENS_DEFAULT_IDX` | `11` = the 50 mm preset of `lens_table[]` |
 | **Aperture, maximum** | `EM_APERTURE_MAX` | `0x10AA` = f/1.2, the hardware-version switch |
 | **Aperture, minimum** | `EM_APERTURE_MIN` | `0x1A00` = f/32 — the calibration entry (`EM_CAL_AV`) |
-| **Calibration sweep, stage 1** | `lens_cal.c stage1[]` | `650 500 900 1200 1600` counts (~ exit pupil 40/31/56/75/100 mm) |
+| **Calibration sweep, stage 1** | `lens_cal.c stage1[]` | `650 500 900 1200 1600 300 2200` counts (~ exit pupil 40/31/56/75/100/19/137 mm) |
 | **Aperture, current** | `EM_APERTURE_NOW` | `0x10AA` = f/1.2 |
 | **Optical data, slot A** | `EM_SLOT_A` | `00 00 00 00 00 00` (none) |
 | **Optical data, slot B type 0** | `EM_SLOT_B_TYPE0` | `24 e1 f6 f6 f6 f5` |
@@ -428,11 +428,11 @@ values are only found on the camera. Per focal length:
 1. Mount the lens and dial its preset; shoot normally once.
 2. Dial f/32 and take one picture — the sweep binds to the preset that
    was active, and the adapter restarts. (`EM_CAL_AV`)
-3. Dial back to the preset. Seven boots follow; at each boot, hold
+3. Dial back to the preset. Nine boots follow; at each boot, hold
    half-press in AF-C and pan continuously for ~10 s between two marked
    objects at the test distance, keeping the focus points off-centre.
    The adapter restarts itself after each scored window.
-4. After the seventh, the winner is saved in flash and served on every
+4. After the ninth, the winner is saved in flash and served on every
    later boot of that focal length (the `0x05`/`0x28`/`0x35` slot B rows
    move with it). Re-running the gesture recalibrates that focal.
 

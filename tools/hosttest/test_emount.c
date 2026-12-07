@@ -3069,9 +3069,8 @@ int main(void)
 
 	/* (b)+(e) the seven-boot schedule, ties broken by schedule order. */
 	{
-		static const uint16_t SEQ[] = { 650, 500, 900, 1200, 1600 };
 		unsigned boot, i;
-		uint16_t seen[7], cand;
+		uint16_t seen[9], cand;
 
 		host_cfg_reset();
 		lens_cal_boot();
@@ -3079,7 +3078,7 @@ int main(void)
 		if (!lens_cal_entry(EM_CAL_AV)) {
 			fail("lens_cal schedule: entry failed");
 		}
-		for (boot = 0; boot < 7; boot++) {
+		for (boot = 0; boot < 9; boot++) {
 			seen[boot] = lens_cal_effective_type0(50);
 			/* a clean window: 8 moves, no faults -> score 0. */
 			for (i = 0; i < 8; i++) {
@@ -3093,11 +3092,11 @@ int main(void)
 		/* stage 1: 650 500 900 1200 1600; stage 2 around the
 		 * schedule-order winner 650: 550, 750. */
 		if (memcmp(seen, (const uint16_t[]){ 650, 500, 900, 1200, 1600,
-		                                    550, 750 },
+		                                    300, 2200, 550, 750 },
 			   sizeof seen) != 0) {
-			fail("lens_cal schedule: served %u %u %u %u %u %u %u",
-			     seen[0], seen[1], seen[2], seen[3], seen[4],
-			     seen[5], seen[6]);
+			fail("lens_cal schedule: served %u %u %u %u %u %u %u "
+			     "%u %u", seen[0], seen[1], seen[2], seen[3],
+			     seen[4], seen[5], seen[6], seen[7], seen[8]);
 		}
 		cand = 0;
 		if (!cfg_cal_get(50, &cand) || cand != 650u) {
@@ -3300,7 +3299,7 @@ int main(void)
 		lens_cfg_request(0x14AA);
 		lens_cal_entry(EM_CAL_AV);
 		lens_cal_flush();
-		for (i = 0; i < 21; i++) {          /* 7 candidates x 3 retries */
+		for (i = 0; i < 27; i++) {          /* 9 candidates x 3 retries */
 			lens_cal_note_move(4000);
 			lens_cal_note_move(4100);
 			lens_cal_tick(1000);

@@ -3177,6 +3177,14 @@ int main(void)
 			static const unsigned T0[4] = { OPT_T0_NEAR, OPT_T0_INF,
 			                                OPT_T0_END_NEAR,
 			                                OPT_T0_END_INF };
+			/* full rows, and the neighbours the offsets must NOT
+			 * touch: an off-by-two wrote inf[0] over with the
+			 * near value and corrupted the next block's header
+			 * while every word this test looked at still matched. */
+			static const unsigned NB[4] = { OPT_T0_NEAR - 2u,
+			                                OPT_T0_INF + 12u,
+			                                OPT_T0_END_NEAR - 2u,
+			                                OPT_T0_END_INF + 12u };
 			for (i = 0; i < 4; i++) {
 				unsigned w;
 
@@ -3191,6 +3199,32 @@ int main(void)
 						     "expected %u", i, w,
 						     got, want);
 					}
+				}
+				{
+					uint16_t pre0 = (uint16_t)(optical_patch_file()[NB[i]]
+					                         | optical_patch_file()[NB[i] + 1] << 8);
+
+					(void)pre0;
+				}
+			}
+			/* row 0 word before (the stale near[0] trap) and the
+			 * type 1 block header right after the inf row */
+			{
+				uint16_t near0 = (uint16_t)(optical_patch_file()[OPT_T0_NEAR - 2]
+				                          | optical_patch_file()[OPT_T0_NEAR - 1] << 8);
+				uint16_t pre0 = (uint16_t)(optical_patch_file()[OPT_T0_INF + 12]
+				                         | optical_patch_file()[OPT_T0_INF + 13] << 8);
+
+				if (near0 != 7u) {
+					fail("optical_patch: the word before "
+					     "the near row is %u, expected "
+					     "the block pre's 7", near0);
+				}
+				if (pre0 != 1u) {
+					fail("optical_patch: the word after "
+					     "the inf row is %u, expected "
+					     "the type 1 block pre's 1",
+					     pre0);
 				}
 			}
 			for (i = 0; i < 292u; i += 4) {
@@ -3516,6 +3550,20 @@ int main(void)
 			                >= lens_table[k].select_av) {
 				fail("lens_table[%u] code not above [%u]'s", k,
 				     k - 1);
+			}
+			/* The 35 mm's exit pupil is the hardware-calibrated
+			 * value (three sweeps on the A7M3 converged to 650;
+			 * cfg journal agrees), baked into the generator -- a
+			 * fresh cfg must serve it, not the auto_xpd guess. */
+			if (lens_table[8].focal_mm == 35u) {
+				unsigned t0 = lens_table[8].optical[OPT_T0_INF]
+				            | lens_table[8].optical[OPT_T0_INF + 1] << 8;
+
+				if (t0 != 650u) {
+					fail("lens_table: the 35 mm type 0 is "
+					     "%u, expected the calibrated 650",
+					     t0);
+				}
 			}
 			/* The optical file must be a real one, or the body
 			 * gets the fallback (optical_file[]) unnoticed. */

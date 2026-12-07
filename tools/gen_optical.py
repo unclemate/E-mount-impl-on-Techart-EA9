@@ -32,6 +32,11 @@ zoom point, 8 focus points, aperture 0 plus the end marker, two focus rows
     gen_optical.py --focal 50 --xpd 48.3 --write src/optical_file.c
     gen_optical.py --selftest
 
+TYPE0_OVERRIDE pins hardware-calibrated exit-pupil values per focal:
+the 35 mm swept to 650 counts (~40.6 mm) on an A7M3, three independent
+rounds agreeing, so its rows are generated from 650 rather than the
+auto_xpd guess.
+
 --table writes the whole 28-preset lens table (src/lens_table.c).
 """
 import argparse
@@ -115,6 +120,9 @@ def auto_xpd(focal):
 LENS_FOCALS = (14, 16, 18, 20, 22, 25, 28, 32, 35, 40, 45, 50, 56, 63, 71, 80,
                90, 100, 110, 130, 140, 160, 180, 200, 220, 250, 280)
 
+# Hardware-calibrated type 0 values, overriding auto_xpd for these focals.
+TYPE0_OVERRIDE = {35: 650}
+
 
 def select_av(focal):
     """The camera's dial code (u16, 256 x AV + 4096) for a preset focal: the
@@ -130,8 +138,15 @@ def select_av(focal):
 
 
 def rows(focal, xpd, lc3=LC3):
-    t0_inf = [round(xpd * 15)] * 6
-    t0_near = [round((xpd + TRAVEL_UM / 1000) * 15)] * 6
+    if focal in TYPE0_OVERRIDE:
+        # hardware-calibrated exit pupil: the value replaces xpd*15, and
+        # the closest row keeps the generated 4.5 mm extension gap
+        # (x 15), exactly what optical_patch writes at run time.
+        t0_inf = [TYPE0_OVERRIDE[focal]] * 6
+        t0_near = [TYPE0_OVERRIDE[focal] + 67] * 6
+    else:
+        t0_inf = [round(xpd * 15)] * 6
+        t0_near = [round((xpd + TRAVEL_UM / 1000) * 15)] * 6
     k = 6 - 0.06 * min(max(focal, VIG_MIN), VIG_MAX)
     rise = 512 * math.log2(k)
     t1 = [round(lc3 + rise * s) for s in SHAPE1]
@@ -273,6 +288,14 @@ def selftest():
     for f, a in zip(LENS_FOCALS, avs):
         f_code = 2 ** ((a - 4096) / 512)
         assert abs(math.log2(f_code / (f / 10))) <= 1 / 6, (f, hex(a))
+    # the calibrated 35 mm preset: its rows are the sweep's winner
+    f35 = build(35, auto_xpd(35))
+    i = f35.find(struct.pack('<12H', *((717,) * 6 + (650,) * 6)))
+    assert i == 42, i   # ED data 26 + header 8 + block pre 10 - 2: the file
+    # interleaves a per-row lead word pair, measured, not derived
+    near = struct.unpack_from('<6H', f35, i)
+    inf = struct.unpack_from('<6H', f35, i + 12)
+    assert near == (717,) * 6 and inf == (650,) * 6, (near, inf)
     print('selftest OK: 296 bytes, layout identical to src/optical_file.c, check word valid')
 
 

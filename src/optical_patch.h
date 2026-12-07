@@ -15,14 +15,18 @@
 #define OPTICAL_PATCH_H
 #include <stdint.h>
 
-/* Type 0 row offsets inside the 296-byte file, derived from the
- * generator's layout: ED data at 16+10, an 8-byte header, six 34-byte
- * blocks, values at block+10.  Block 0 is the type 0 pair (closest row,
- * then infinity), block 3 the end-marker's. */
-#define OPT_T0_NEAR      44u    /* closest row, 6 words */
-#define OPT_T0_INF       56u    /* infinity row, 6 words */
-#define OPT_T0_END_NEAR 146u
-#define OPT_T0_END_INF  158u
+/* Type 0 row offsets inside the 296-byte file, measured on the
+ * generator's output: ED data at 26, an 8-byte header, then six 34-byte
+ * blocks -- a 4-word pre, then 12 value words (closest row, then
+ * infinity).  Block 0 is the type 0 pair, block 3 the end-marker's.
+ * Measured, not derived: the first derivation was off by two bytes and
+ * every word it checked matched, because the writes and the assertions
+ * shared the same error -- near[0] stayed stale and the type 1 block's
+ * header took the patch. */
+#define OPT_T0_NEAR      42u    /* closest row, 6 words */
+#define OPT_T0_INF       54u    /* infinity row, 6 words */
+#define OPT_T0_END_NEAR 144u
+#define OPT_T0_END_INF  156u
 
 /* Slot B row offsets: the row's first byte (the type/exponent byte) in
  * each message's payload (emount_packets.c header, lines 10-12). */

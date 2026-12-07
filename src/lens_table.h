@@ -3,8 +3,7 @@
  *
  * The camera's aperture dial selects the entry whose code is the
  * third stop nearest focal / 10: set f/5.0 for the 50 mm, f/2.8 for
- * the 28 mm.  Every code on the dial from f/1.4 to f/28 picks an
- * entry -- f/32 is the exit-pupil calibration entry (lens_cal.h).
+ * the 28 mm.  Every code on the dial from f/1.4 to f/32 picks an
  * entry -- the dial is a selector, not an exposure control.
  * Generated from src/optical_file.c's layout, one build(focal,
  * auto_xpd(focal)) per entry. */

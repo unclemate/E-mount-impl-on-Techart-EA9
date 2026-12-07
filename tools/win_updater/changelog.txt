@@ -1,3 +1,24 @@
+Firmware 2.7 (7 December 2026)
+
+- Self-learning exit pupil distance: shoot once at f/32 to start the
+  calibration. While it runs the adapter restarts roughly every 10 s
+  (the USB device re-enumerates each time) -- this is normal. A full
+  sweep takes a dozen-odd restarts; the result is then saved per focal
+  length and survives power-off.
+- The calibration is a camera-side gesture the updater cannot perform.
+  Re-run it after mounting a different make of lens at the same focal.
+
+Firmware 2.6 (6 December 2026)
+
+- 28 lens presets are built in: set the camera's aperture dial to
+  focal / 10 (nearest third stop, f/1.4 for 14 mm through f/32 for
+  320 mm) and take a shot to switch lenses.
+- f/1.2 is not a lens: shooting at f/1.2 switches the hardware version
+  (v1 <-> v2; ships as v2). Leave f/1.2 and return to switch again.
+- The updater no longer edits lenses or hardware version -- it flashes.
+- A firmware upgrade forgets the saved lens selection once.
+- The f/6.3 re-homing shortcut is gone with the old selection table.
+
 Firmware 2.5 (29 November 2026)
 
 - Fixed battery drain after the camera is switched off.

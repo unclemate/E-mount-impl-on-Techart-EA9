@@ -47,6 +47,7 @@
 #include "em_eic.h"
 #include "optical_file.h"
 #include "lens_cfg.h"
+#include "lens_cal.h"
 
 #define EM_CLASS_INIT     0x02u
 #define EM_CLASS_NORMAL   0x01u
@@ -261,8 +262,8 @@ volatile uint16_t em_scan_unit_n[2];
 volatile uint16_t em_aperture_req;
 uint16_t          em_aperture_now = EM_APERTURE_MAX;
 volatile uint8_t  em_restart_due;
-volatile uint8_t  em_ap_reset_due = 1;
 static uint8_t    g_m1b_open;    /* a 0x1B arrived; the next 0x0A ends the capture */
+static uint8_t    g_cal_seen;    /* the last 0x1B was f/32: the capture ends into lens_cal entry */
 volatile uint16_t em_m03_aperture;
 volatile uint16_t em_m03_n;
 volatile uint8_t  em_focus_mf;
@@ -1010,6 +1011,7 @@ static void em_parse_records(const uint8_t *rx, uint16_t end)
 			if (em_stop_n != 0xFFFFu) {
 				em_stop_n++;
 			}
+			lens_cal_note_stop();
 			c.op = EM_OP_STOP;
 			focus_cmd_set(&c);
 			break;
@@ -1029,6 +1031,12 @@ static void em_parse_records(const uint8_t *rx, uint16_t end)
 
 			count16(&em_move_mode_n[r[4] & 0x07u]);
 			move_decode(v, r[4], &c);
+			/* absolute targets only (mode 0, not the 0x7FFF
+			 * no-target sentinel): the calibration window's
+			 * move/flip accounting (lens_cal.h). */
+			if (c.op == EM_OP_MOVE) {
+				lens_cal_note_move(v);
+			}
 			if (c.op != EM_OP_NONE) {
 				focus_cmd_set(&c);
 			}
@@ -1039,6 +1047,7 @@ static void em_parse_records(const uint8_t *rx, uint16_t end)
 			/* rec[1] flags, rec[4] speed, rec[5..6] endpoint A,
 			 * rec[7..8] endpoint B, rec[12..13] centre. */
 			rec_count(EM_REC_SLOT_SCAN);
+			lens_cal_note_scan();
 			count16(&em_scan_unit_n[(r[4] & 0x80u) ? 1 : 0]);
 			c.op          = EM_OP_SCAN;
 			c.scan_flags  = r[1];
@@ -1113,6 +1122,7 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		em_t_first_frame = millis();
 	}
 	em_t_last_frame = millis();
+	lens_cal_tick(millis());
 
 	/* The reply carries the body's sequence number plus one -- 0x53a4
 	 * writes rx[4] + 1 into both status packets.  Held here and stamped at
@@ -1194,19 +1204,25 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		/* THE FIRST 0x0A AFTER A 0x1B ENDS THE CAPTURE.  The A7 IV
 		 * sends 00 00 at capture start, before 0x1B, and its usual
 		 * field mask at capture end (0x3b37e0 / 0x3b38d4), so the
-		 * payload is not what marks the end.  Back to wide open, and
-		 * if 0x1B chose another entry, the restart that loads it; if
-		 * it asked for f/6.3, the restart that clears HOME. */
-		if (g_m1b_open) {
-			g_m1b_open      = 0;
-			em_aperture_now = EM_APERTURE_MAX;
-			put_aperture_now();
-			if (lens_changed || lens_home_clear) {
+		 * payload is not what marks the end.  If 0x1B chose another
+		 * entry or armed the hardware switch, the restart loads it;
+		 * the aperture stays whatever was last commanded -- the dial
+		 * is the selection channel now, nothing to reset it to. */
+		/* An f/32 capture (g_cal_seen, armed by the f/32 code on
+		 * EITHER channel -- 0x1B, or 0x03 for bodies like the A7M3
+		 * that never send 0x1B) ends the capture into the
+		 * calibration entry: it clears a pending hw toggle itself,
+		 * and the lens restart serves the first candidate
+		 * (lens_cal.h). */
+		g_m1b_open = 0;
+		if (g_cal_seen) {
+			g_cal_seen = 0;
+			if (lens_cal_entry(EM_CAL_AV)) {
 				em_restart_due = 1;
 			}
-			if (em_aperture_req != EM_APERTURE_MAX) {
-				em_ap_reset_due = 1;
-			}
+		}
+		if (lens_changed || lens_hw_toggle || lens_cal_restart) {
+			em_restart_due = 1;
 		}
 		if (rx[1] >= 11u && rx[6] == 0x00u && rx[7] == 0x00u) {
 		} else if (rx[1] >= 11u && rx[6] == 0xFFu && rx[7] == 0x7Fu) {
@@ -1232,6 +1248,7 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		 * set, from the template. */
 		em_aperture_now = em_aperture_req;
 		put_aperture_now();
+		g_cal_seen = (em_aperture_req == EM_CAL_AV);
 		lens_cfg_request(em_aperture_req);
 		g_m1b_open = 1;
 	}
@@ -1275,6 +1292,10 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 	 * 6 header + 7 payload bytes needs 6 + 7 + 3 = 16. */
 	if (rx[3] != EM_CLASS_INIT && rx[5] == 0x03u && n >= 16) {
 		em_m03_aperture = (uint16_t)rx[11] | ((uint16_t)rx[12] << 8);
+		/* the dial on the 0x03 channel arms the same calibration
+		 * gesture the 0x1B does -- bodies like the A7M3 report the
+		 * dial only here */
+		g_cal_seen = (em_m03_aperture == EM_CAL_AV);
 		if (em_m03_n != 0xFFFFu) {
 			em_m03_n++;
 		}
@@ -2316,15 +2337,6 @@ static void status05_row_index(void)
 	g_row_next[0] = g_row_req[0];
 	g_row_next[1] = g_row_req[1];
 	__enable_irq();
-}
-
-/* The lens's aperture ring: at f/1.8 (on) or at A (off), in message 0x05
- * pl[17..19]. */
-void em_ap_manual(uint8_t on)
-{
-	em_msg_05[EM05_IRIS_MANUAL]     = on ? (uint8_t)(EM_APERTURE_MAX & 0xFFu) : 0x00u;
-	em_msg_05[EM05_IRIS_MANUAL + 1] = on ? (uint8_t)(EM_APERTURE_MAX >> 8) : 0x00u;
-	em_msg_05[EM05_IRIS_MANUAL + 2] = on ? 0x01u : 0x00u;
 }
 
 /* The status half of em_poll, on its own. */

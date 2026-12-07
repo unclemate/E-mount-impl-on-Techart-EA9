@@ -2,81 +2,57 @@
 #include "cfg.h"
 #include "emount.h"
 #include "emount_packets.h"
-#include "lens_cfg_optical.h"
+#include "lens_table.h"
 #include "optical_file.h"
-
-_Static_assert(sizeof(struct lens_cfg) == 2908, "lens_cfg layout changed");
-_Static_assert(LENS_CFG_OPTICAL_LEN == OPTICAL_FILE_LEN, "optical file size");
 
 /* Message 0x3F's name field: pl[1..63], frame offsets 7..69; pl[64] stays NUL. */
 #define EM3F_NAME     7u
-#define EM3F_NAME_LEN (LENS_CFG_NAME_LEN - 1u)
-
-/* The aperture that selects each entry, as aperture values (256 x AV + 4096)
- * on the third-stop series, f/2.5 to f/5.6, all inside the fixed minimum
- * aperture f/6.3 (EM_APERTURE_MIN).  Matched exactly, so these are the values
- * a body was logged sending: two thirds of a stop is 0xAA, not 0xAB, as the stock's own
- * focal menu (0x56cc) also expects. */
-static const uint16_t AP_SEL[LENS_CFG_N] = {
-	0x12AAu,                /* f/2.5 */
-	0x1300u,                /* f/2.8 */
-	0x1355u,                /* f/3.2 */
-	0x13AAu,                /* f/3.5 */
-	0x1400u,                /* f/4   */
-	0x1455u,                /* f/4.5 */
-	0x14AAu,                /* f/5   */
-	0x1500u,                /* f/5.6 */
-};
+#define EM3F_NAME_LEN 64u
 
 /* Message 0x07's lens ID, pl[9..10] = frame offsets 15..16, u16 LE. */
 #define EM07_LENS_ID 15u
 
 static uint8_t          g_boot_idx;     /* the entry booted with */
 static volatile uint8_t g_sel_idx;      /* the entry last chosen */
+static uint8_t          g_hw_version = 2;
+static uint8_t          g_hw_seen;      /* the last 0x1B was the switch code */
 volatile uint8_t        lens_changed;
-volatile uint8_t        lens_home_clear;
-
-__attribute__((used, aligned(4)))
-const volatile struct lens_cfg lens_cfg = {
-	.magic      = LENS_CFG_MAGIC,
-	.hw_version = 2,
-	.lens       = {
-		{ 25, "Community EA9 25MM", LENS_CFG_OPTICAL_25MM },
-		{ 28, "Community EA9 28MM", LENS_CFG_OPTICAL_28MM },
-		{ 32, "Community EA9 32MM", LENS_CFG_OPTICAL_32MM },
-		{ 35, "Community EA9 35MM", LENS_CFG_OPTICAL_35MM },
-		{ 40, "Community EA9 40MM", LENS_CFG_OPTICAL_40MM },
-		{ 45, "Community EA9 45MM", LENS_CFG_OPTICAL_45MM },
-		{ 50, "Community EA9 50MM", LENS_CFG_OPTICAL_50MM },
-		{ 56, "Community EA9 56MM", LENS_CFG_OPTICAL_56MM },
-	},
-};
-
-/* The lowest set entry; 0 if none is (the updater never writes that). */
-static uint8_t first_set(void)
-{
-	uint8_t i;
-
-	for (i = 0; i < LENS_CFG_N; i++) {
-		if (lens_cfg.lens[i].focal_mm != 0) {
-			return i;
-		}
-	}
-	return 0;
-}
+volatile uint8_t        lens_hw_toggle;
 
 uint8_t lens_cfg_hw_version(void)
 {
-	return lens_cfg.hw_version;
+	return g_hw_version;
+}
+
+uint16_t lens_cfg_selected_focal_mm(void)
+{
+	return lens_table[g_sel_idx].focal_mm;
+}
+
+uint8_t lens_cfg_booted_idx(void)
+{
+	return g_boot_idx;
 }
 
 void lens_cfg_boot(void)
 {
-	uint32_t idx = 0;
+	uint32_t idx = LENS_DEFAULT_IDX;
+	uint32_t hw;
 
-	if (!cfg_read(CFG_TYPE_LENS, &idx) || idx >= LENS_CFG_N
-	    || lens_cfg.lens[idx].focal_mm == 0) {
-		idx = first_set();
+	/* Bit 8 is the switch latch: the dial was last seen at f/1.2.  Saved
+	 * with the version because the flip restarts the adapter (XDETECT
+	 * up, body cuts power) -- a RAM-only latch would die there, and
+	 * every shot at f/1.2 would toggle once more. */
+	if (cfg_read(CFG_TYPE_HW, &hw) && ((hw & 0xFFu) == 1u
+	                                   || (hw & 0xFFu) == 2u)) {
+		g_hw_version = (uint8_t)(hw & 0xFFu);
+		g_hw_seen    = (uint8_t)((hw >> 8) & 1u);
+	} else {
+		g_hw_version = 2u;
+		g_hw_seen    = 0u;
+	}
+	if (!cfg_read(CFG_TYPE_LENS, &idx) || idx >= LENS_TABLE_N) {
+		idx = LENS_DEFAULT_IDX;
 		lens_cfg_select((uint8_t)idx);
 	}
 	g_boot_idx = (uint8_t)idx;
@@ -88,16 +64,23 @@ void lens_cfg_request(uint16_t av)
 {
 	uint8_t i;
 
-	if (av == EM_APERTURE_MIN) {
-		lens_home_clear = 1;
+	/* THE HARDWARE SWITCH, f/1.2.  One shot toggles v1 <-> v2; the seen
+	 * latch makes holding the dial toggle once, not once per frame. */
+	if (av == EM_HW_SWITCH_AV) {
+		if (!g_hw_seen) {
+			g_hw_seen      = 1;
+			lens_hw_toggle = 1;
+		}
 		return;
 	}
-	for (i = 0; i < LENS_CFG_N; i++) {
-		if (av == AP_SEL[i]) {
+	g_hw_seen = 0;
+
+	for (i = 0; i < LENS_TABLE_N; i++) {
+		if (av == lens_table[i].select_av) {
 			break;
 		}
 	}
-	if (i >= LENS_CFG_N || i == g_sel_idx || lens_cfg.lens[i].focal_mm == 0) {
+	if (i >= LENS_TABLE_N || i == g_sel_idx) {
 		return;
 	}
 	g_sel_idx    = i;
@@ -106,8 +89,11 @@ void lens_cfg_request(uint16_t av)
 
 void lens_cfg_commit(void)
 {
-	if (lens_home_clear) {
-		cfg_clear(CFG_TYPE_HOME);
+	if (lens_hw_toggle) {
+		g_hw_version = (uint8_t)(g_hw_version == 1u ? 2u : 1u);
+		g_hw_seen    = 1;
+		cfg_write(CFG_TYPE_HW, (uint32_t)g_hw_version | 0x100u);
+		lens_hw_toggle = 0;
 	}
 	lens_cfg_select(g_sel_idx);
 }
@@ -119,7 +105,7 @@ void lens_cfg_select(uint8_t idx)
 
 void lens_cfg_apply(uint8_t idx)
 {
-	const volatile struct lens_cfg_lens *l = &lens_cfg.lens[idx];
+	const struct lens_entry *l = &lens_table[idx];
 	unsigned i;
 	char c = 1;
 
@@ -128,9 +114,8 @@ void lens_cfg_apply(uint8_t idx)
 
 	em_msg_07[EM07_LENS_ID]      = (uint8_t)id;
 	em_msg_07[EM07_LENS_ID + 1u] = (uint8_t)(id >> 8);
-	em_focal_mm10 = (uint16_t)(l->focal_mm * 10u);
-	em_optical_file = (l->optical[0] == 'L' && l->optical[1] == 'F')
-	                  ? l->optical : optical_file;
+	em_focal_mm10  = (uint16_t)(l->focal_mm * 10u);
+	em_optical_file = l->optical;
 	for (i = 0; i < EM3F_NAME_LEN; i++) {
 		if (c) {
 			c = l->name[i];

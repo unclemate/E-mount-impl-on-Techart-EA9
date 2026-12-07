@@ -5,7 +5,11 @@
  */
 #include <stdint.h>
 #include <string.h>
+#include <assert.h>
+#include <stdlib.h>
+#include <stdio.h>
 #include "board.h"
+#include "cfg.h"
 #include "em_uart.h"
 #include "em_eic.h"
 
@@ -320,7 +324,66 @@ void host_cs_edge(int level)
 	if (cs_cb) cs_cb(level);
 }
 
-/* lens_cfg.c is not linked: no lens entry is ever chosen. */
-volatile uint8_t lens_changed;
-volatile uint8_t lens_home_clear;
-void lens_cfg_request(uint16_t av) { (void)av; }
+/* lens_cfg.c IS linked now, with a RAM stand-in for its flash cfg rows
+ * (src/cfg.c): cfg.c keeps the record logic and calls the cfgp_* port,
+ * which this shim backs with plain RAM -- blank words 0xFFFFFFFF, like
+ * erased flash, so torn writes can be simulated by hand. */
+#define HOST_CFG_ROWS 8
+static uint32_t host_cfg_row[HOST_CFG_ROWS][CFG_ROW_WORDS];
+
+void host_cfg_reset(void)
+{
+	memset(host_cfg_row, 0xFF, sizeof host_cfg_row);
+}
+
+/* Plants a raw record, e.g. one under the retired 'LENS' fourcc, so a test
+ * can prove the firmware ignores it.  The first blank slot takes it. */
+unsigned host_cfg_inject_raw(uint32_t type, uint32_t value)
+{
+	unsigned i, w;
+
+	for (i = 0; i < HOST_CFG_ROWS; i++) {
+		if (host_cfg_row[i][0] == 0xFFFFFFFFu) {
+			break;
+		}
+	}
+	assert(i < HOST_CFG_ROWS);
+	host_cfg_row[i][0] = type;
+	host_cfg_row[i][1] = value;
+	host_cfg_row[i][2] = value;
+	for (w = 3; w < CFG_ROW_WORDS; w++) {
+		host_cfg_row[i][w] = 0xFFFFFFFFu;
+	}
+	return i;
+}
+
+/* The raw words of a slot, so a test can tear a write by hand. */
+uint32_t *host_cfg_slot_mem(unsigned slot)
+{
+	assert(slot < HOST_CFG_ROWS);
+	return host_cfg_row[slot];
+}
+
+const volatile uint32_t *cfgp_row(unsigned slot)
+{
+	assert(slot < HOST_CFG_ROWS);
+	return host_cfg_row[slot];
+}
+
+void cfgp_erase(unsigned slot)
+{
+	assert(slot < HOST_CFG_ROWS);
+	memset(host_cfg_row[slot], 0xFF, sizeof host_cfg_row[slot]);
+}
+
+void cfgp_write(unsigned slot, unsigned word_off, const uint32_t *w, unsigned n)
+{
+	unsigned i;
+
+	assert(slot < HOST_CFG_ROWS);
+	assert(word_off + n <= CFG_ROW_WORDS);
+	for (i = 0; i < n; i++) {
+		/* NOR programming only clears bits: 0 -> 1 is not real. */
+		host_cfg_row[slot][word_off + i] &= w[i];
+	}
+}

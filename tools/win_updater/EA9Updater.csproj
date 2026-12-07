@@ -11,7 +11,7 @@
     <AssemblyName>EA9Updater</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Product>Community EA9 Firmware Updater</Product>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
     <DebugType>none</DebugType>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -31,14 +31,13 @@
   </ItemGroup>
 
   <!-- The firmware and the change log go INTO the exe.  firmware/ is
-       written by build.sh: the release image, checked by cfgblock.py. -->
+       written by build.sh: the release image, as it was built. -->
   <ItemGroup>
     <EmbeddedResource Include="firmware\ea9.bin" LogicalName="firmware.bin" />
     <EmbeddedResource Include="changelog.txt" LogicalName="changelog.txt" />
     <!-- WithCulture: without it MSBuild reads ".zh." as a culture and puts
          the file in a zh\ satellite assembly instead of the exe. -->
     <EmbeddedResource Include="changelog.zh.txt" LogicalName="changelog.zh.txt" WithCulture="false" />
-    <EmbeddedResource Include="assets\hw_version.jpg" LogicalName="hw_version.jpg" />
   </ItemGroup>
 
   <Target Name="CheckFirmware" BeforeTargets="BeforeBuild">

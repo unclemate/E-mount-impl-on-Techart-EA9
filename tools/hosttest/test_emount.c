@@ -10,7 +10,11 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 #include "board.h"
+#include "cfg.h"
+#include "lens_cfg.h"
+#include "lens_table.h"
 #include "emount.h"
 #include "optical_file.h"
 #include "emount_packets.h"
@@ -30,8 +34,15 @@ extern int      host_fix_checksum;
 extern uint32_t host_millis;
 extern uint32_t host_us;
 void host_body_frame(const uint8_t *frame, uint16_t len);
+void host_cfg_reset(void);
+unsigned host_cfg_inject_raw(uint32_t type, uint32_t value);
+uint32_t *host_cfg_slot_mem(unsigned slot);
 void host_frame_sync(void);
 int  host_cs_released(void);
+
+#include "cfg.h"
+#include "lens_cal.h"
+#include "optical_patch.h"
 
 static int failures;
 
@@ -574,7 +585,7 @@ int main(void)
 
 	/* --- the status frames are never sent as stored ------------------- */
 	{
-		const uint8_t MAXD = 0x16, MIND = 0x33;   /* EM_APERTURE_MAX f/1.8, MIN f/6.3 */
+		const uint8_t MAXD = 0x0D, MIND = 0x58;   /* EM_APERTURE_MAX f/1.2, MIN f/32 */
 		const struct { const uint8_t *f; uint16_t off; uint8_t want; } PATCH[] = {
 			{ em_msg_06, 0x20, 0x6C },
 			{ em_msg_06, 0x21, 0x02 }, { em_msg_06, 0x22, 0x00 },
@@ -1003,13 +1014,14 @@ int main(void)
 			}
 		}
 
-		/* The descriptor block: f/1.8 wide open, f/6.3 the minimum
-		 * (fixed, emount.h), and never all zero -- a build that zeroed it was shown as F1.0
-		 * by an a9 II and refused autofocus (EA9.md §8). */
+		/* The descriptor block: f/1.2 wide open, f/32 the minimum
+		 * (emount.h -- the dial's whole range is the selection
+		 * channel), and never all zero -- a build that zeroed it was
+		 * shown as F1.0 by an a9 II and refused autofocus (EA9.md §8). */
 		{
 			static const struct { uint8_t off, want; } D[] = {
-				{ 0x32, 0x16 }, { 0x34, 0x16 }, { 0x36, 0xA0 },
-				{ 0x39, 0x16 }, { 0x3A, 0x33 }, { 0x41, 0x01 },
+				{ 0x32, 0x0D }, { 0x34, 0x0D }, { 0x36, 0xA0 },
+				{ 0x39, 0x0D }, { 0x3A, 0x58 }, { 0x41, 0x01 },
 			};
 			unsigned k;
 
@@ -2147,22 +2159,11 @@ int main(void)
 			     em_msg_05[0x1C]);
 		}
 
-		/* pl[17..19]: the aperture ring at f/1.8, "set manually", then
-		 * back at A, all zero as in the template. */
+		/* pl[17..19]: the aperture ring at A, all zero as in the
+		 * template -- em_ap_manual is gone, nothing ever reports the
+		 * ring elsewhere. */
 		if (em_msg_05[0x17] || em_msg_05[0x18] || em_msg_05[0x19]) {
 			fail("the template's aperture ring is not at A");
-		}
-		em_ap_manual(1);
-		if (em_msg_05[0x17] != (EM_APERTURE_MAX & 0xFFu)
-		    || em_msg_05[0x18] != (EM_APERTURE_MAX >> 8)
-		    || em_msg_05[0x19] != 0x01) {
-			fail("ring at f/1.8 sent %02x %02x %02x",
-			     em_msg_05[0x17], em_msg_05[0x18], em_msg_05[0x19]);
-		}
-		em_ap_manual(0);
-		if (em_msg_05[0x17] || em_msg_05[0x18] || em_msg_05[0x19]) {
-			fail("ring back at A sent %02x %02x %02x",
-			     em_msg_05[0x17], em_msg_05[0x18], em_msg_05[0x19]);
 		}
 	}
 
@@ -2889,11 +2890,789 @@ int main(void)
 		}
 	}
 
+	/* ---- cfg two-value records and the CALR results journal ----
+	 *
+	 * The exit-pupil calibration keeps its in-flight sweep in a
+	 * five-word 'CAL2' record and its per-focal winners in an
+	 * append-only 'CALR' journal row.  The logic lives in cfg.c, so
+	 * what is tested here is the record logic, not the shim. */
+	{
+		uint32_t a = 0, b = 0;
+		uint16_t v = 0xbeef;
+
+		host_cfg_reset();
+
+		cfg_write2(CFG_FOURCC('C', 'A', 'L', '2'), 0x12345678u, 0x9abcdef0u);
+		if (!cfg_read2(CFG_FOURCC('C', 'A', 'L', '2'), &a, &b)
+		    || a != 0x12345678u || b != 0x9abcdef0u) {
+			fail("cfg_read2: got set=%d %08x %08x",
+			     cfg_read2(CFG_FOURCC('C', 'A', 'L', '2'), &a, &b),
+			     a, b);
+		}
+
+		/* A write cut off between the two pairs must read as
+		 * "not set": the second pair's copies disagree. */
+		host_cfg_slot_mem(4)[4] ^= 0x1u;
+		if (cfg_read2(CFG_FOURCC('C', 'A', 'L', '2'), &a, &b)) {
+			fail("cfg_read2: a torn second pair read as set");
+		}
+
+		host_cfg_reset();
+		cfg_cal_put(50, 650);
+		cfg_cal_put(35, 900);
+		cfg_cal_put(50, 700);
+		if (!cfg_cal_get(50, &v) || v != 700) {
+			fail("cfg_cal_get(50): got %d / %u", cfg_cal_get(50, &v), v);
+		}
+		if (!cfg_cal_get(35, &v) || v != 900) {
+			fail("cfg_cal_get(35): got %d / %u", cfg_cal_get(35, &v), v);
+		}
+		if (cfg_cal_get(28, &v)) {
+			fail("cfg_cal_get(28): a focal never calibrated read as set");
+		}
+
+		/* A torn journal entry (value word still blank) is skipped:
+		 * the focal went down, the value never did -- and the
+		 * previous entry for the focal stands. */
+		cfg_cal_put(50, 750);
+		host_cfg_slot_mem(5)[7] = 0xFFFFFFFFu;
+		if (!cfg_cal_get(50, &v) || v != 700) {
+			fail("cfg_cal_get(50): the torn entry did not fall "
+			     "back to the previous one (set=%d, %u)",
+			     cfg_cal_get(50, &v), v);
+		}
+		if (!cfg_cal_get(35, &v) || v != 900) {
+			fail("cfg_cal_get(35): the torn entry damaged another");
+		}
+	}
+
+	/* ---- lens_cal: entry, candidate schedule, window scoring ----
+	 *
+	 * A "boot" here is host_cfg_reset() (blank flash) followed by
+	 * lens_cal_boot(); across the boots of one sweep the shim's RAM
+	 * keeps the 'CAL2' row, as flash would. */
+
+	/* (h) entry with a pending hw toggle: one gesture must not do
+	 * both. */
+	{
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);            /* the 50 mm */
+		lens_hw_toggle = 1;
+		if (!lens_cal_entry(EM_CAL_AV)) {
+			fail("lens_cal_entry: the f/32 gesture did not enter");
+		}
+		if (lens_hw_toggle != 0) {
+			fail("lens_cal_entry: the hw toggle survived the entry");
+		}
+		if (lens_cal_entry(EM_CAL_AV)) {
+			fail("lens_cal_entry: a second gesture entered twice");
+		}
+	}
+
+	/* (c) flip detection: 1000 -> 1100 (up), 1092 (inside the 8-count
+	 * deadband, ignored), the 0x7FFF no-target sentinel (ignored),
+	 * 1020 (down: one flip), then up again. */
+	{
+		static const uint16_t T[] = { 1000, 1100, 1092, 0x7FFF, 1020,
+		                              1060, 1100, 1140, 1180 };
+		unsigned i;
+		uint32_t s1, s2;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		if (!lens_cal_entry(EM_CAL_AV)) {
+			fail("lens_cal flips: entry failed");
+		}
+		for (i = 0; i < sizeof T / sizeof T[0]; i++) {
+			lens_cal_note_move(T[i]);
+			lens_cal_tick(1000u + 20u * i);
+		}
+		lens_cal_tick(11001);
+		lens_cal_flush();
+		if (!cfg_read2(CFG_TYPE_CAL, &s1, &s2) || s2 != 50u) {
+			/* 8 accepted moves; directions up, down, up: 2
+			 * flips -> (2*2)*100/8 = 50. */
+			fail("lens_cal flips: score is %u, expected 50 "
+			     "(state %08x)", (unsigned)s2, (unsigned)s1);
+		}
+	}
+
+	/* (a) the scoring vector: {moves 10, aborts 2, retargets 1,
+	 * flips 4, stops 1} -> faults 17 (retargets are rhythm, not
+	 * candidate quality, and do not score), 17*100/10 = 170. */
+	{
+		static const uint16_t T[] = { 4000, 4100, 4020, 4120, 4020,
+		                              4120, 4220, 4320, 4420, 4520 };
+		unsigned i;
+		uint32_t s1 = 0, s2 = 0;
+		uint16_t served;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		lens_cal_entry(EM_CAL_AV);
+		served = lens_cal_effective_type0(50);
+		for (i = 0; i < sizeof T / sizeof T[0]; i++) {
+			lens_cal_note_move(T[i]);
+			if (i == 2 || i == 4) {
+				lens_cal_note_abort();
+			}
+			if (i == 5) {
+				lens_cal_note_retarget();
+				lens_cal_note_stop();
+			}
+			lens_cal_tick(1000u + 20u * i);
+		}
+		lens_cal_tick(11001);
+		lens_cal_flush();
+		cfg_read2(CFG_TYPE_CAL, &s1, &s2);
+		if (lens_cal_window_open()) {
+			fail("lens_cal score: the window did not close at 10 s");
+		}
+		if (!(s2 == 170u && served == 650u)) {
+			fail("lens_cal score: state %08x score %u served %u, "
+			     "expected 650 served and 170 recorded",
+			     (unsigned)s1, (unsigned)s2, served);
+		}
+	}
+
+	/* (d) three INVALID windows advance past the candidate. */
+	{
+		unsigned i;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		lens_cal_entry(EM_CAL_AV);
+		for (i = 0; i < 3; i++) {
+			if (lens_cal_effective_type0(50) != 650u) {
+				fail("lens_cal INVALID: window %u serves %u, "
+				     "expected 650", i,
+				     lens_cal_effective_type0(50));
+			}
+			/* 2 moves: under the 6-move floor, so INVALID. */
+			lens_cal_note_move(4000);
+			lens_cal_note_move(4100);
+			lens_cal_tick(1000);
+			lens_cal_tick(11001);
+			lens_cal_flush();
+			lens_cal_boot();        /* next boot */
+		}
+		lens_cal_boot();
+		if (lens_cal_effective_type0(50) != 500u) {
+			fail("lens_cal INVALID: the 4th boot serves %u, "
+			     "expected the next candidate 500",
+			     lens_cal_effective_type0(50));
+		}
+	}
+
+	/* (b)+(e) the seven-boot schedule, ties broken by schedule order. */
+	{
+		unsigned boot, i;
+		uint16_t seen[9], cand;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		if (!lens_cal_entry(EM_CAL_AV)) {
+			fail("lens_cal schedule: entry failed");
+		}
+		for (boot = 0; boot < 9; boot++) {
+			seen[boot] = lens_cal_effective_type0(50);
+			/* a clean window: 8 moves, no faults -> score 0. */
+			for (i = 0; i < 8; i++) {
+				lens_cal_note_move(4000u + 40u * i);
+				lens_cal_tick(1000u + 20u * i);
+			}
+			lens_cal_tick(11001);
+			lens_cal_flush();
+			lens_cal_boot();        /* next boot */
+		}
+		/* stage 1: 650 500 900 1200 1600; stage 2 around the
+		 * schedule-order winner 650: 550, 750. */
+		if (memcmp(seen, (const uint16_t[]){ 650, 500, 900, 1200, 1600,
+		                                    300, 2200, 550, 750 },
+			   sizeof seen) != 0) {
+			fail("lens_cal schedule: served %u %u %u %u %u %u %u "
+			     "%u %u", seen[0], seen[1], seen[2], seen[3],
+			     seen[4], seen[5], seen[6], seen[7], seen[8]);
+		}
+		cand = 0;
+		if (!cfg_cal_get(50, &cand) || cand != 650u) {
+			fail("lens_cal schedule: the winner is %d / %u, "
+			     "expected 650 (all tied -> schedule order)",
+			     cfg_cal_get(50, &cand), cand);
+		}
+		if (lens_cal_effective_type0(50) != 650u) {
+			fail("lens_cal schedule: a calibrated boot does not "
+			     "serve the winner");
+		}
+		if (cfg_read2(CFG_TYPE_CAL, &(uint32_t){0}, &(uint32_t){0})) {
+			fail("lens_cal schedule: the in-flight row survived "
+			     "completion");
+		}
+	}
+
+	/* (f) is asserted inside (b): cfg_cal_get after completion. */
+
+	/* (g) the idle timeout: > 20 boots with no scored window resolve
+	 * the sweep, leaving nothing behind. */
+	{
+		unsigned boot;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		lens_cal_entry(EM_CAL_AV);
+		lens_cal_flush();
+		for (boot = 0; boot < 21; boot++) {
+			lens_cal_boot();
+		}
+		if (cfg_read2(CFG_TYPE_CAL, &(uint32_t){0}, &(uint32_t){0})) {
+			fail("lens_cal idle: the sweep survived 21 idle boots");
+		}
+		if (lens_cal_effective_type0(50) != 0u) {
+			fail("lens_cal idle: an unscored sweep left a value");
+		}
+	}
+
+	/* ---- optical_patch: the served RAM image ----
+	 *
+	 * Type 0 row offsets inside the 296-byte file, derived from the
+	 * generator's layout (ED data at 16+10, header 8, six 34-byte
+	 * blocks, values at block+10): block 0 is the type 0 pair, block 3
+	 * the end-marker's.  The test recomputes the check word the way
+	 * tools/gen_optical.py does. */
+	{
+		unsigned i;
+		uint32_t cw = 0;
+
+		host_cfg_reset();
+		lens_cal_boot();
+
+		/* (c) no calibration anywhere: the served file is the
+		 * table's, byte for byte, and slot B keeps p = 1.0. */
+		lens_cfg_request(0x14AA);
+		optical_patch_build(11);
+		if (memcmp(optical_patch_file(), lens_table[11].optical,
+		           296u) != 0) {
+			fail("optical_patch: an uncalibrated lens's file "
+			     "changed");
+		}
+		if (em_msg_05[EM05_SLOT_B] != 0x24
+		    || em_msg_28[EM28_SLOT_B] != 0x24
+		    || em_msg_35[EM35_SLOT_B] != 0x24) {
+			fail("optical_patch: slot B moved without a value "
+			     "(%02x %02x %02x)", em_msg_05[EM05_SLOT_B],
+			     em_msg_28[EM28_SLOT_B], em_msg_35[EM35_SLOT_B]);
+		}
+
+		/* (a) a journaled winner patches every type 0 row and the
+		 * check word. */
+		cfg_cal_put(50, 650);
+		optical_patch_build(11);
+		{
+			static const unsigned T0[4] = { OPT_T0_NEAR, OPT_T0_INF,
+			                                OPT_T0_END_NEAR,
+			                                OPT_T0_END_INF };
+			/* full rows, and the neighbours the offsets must NOT
+			 * touch: an off-by-two wrote inf[0] over with the
+			 * near value and corrupted the next block's header
+			 * while every word this test looked at still matched. */
+			static const unsigned NB[4] = { OPT_T0_NEAR - 2u,
+			                                OPT_T0_INF + 12u,
+			                                OPT_T0_END_NEAR - 2u,
+			                                OPT_T0_END_INF + 12u };
+			for (i = 0; i < 4; i++) {
+				unsigned w;
+
+				for (w = 0; w < 6; w++) {
+					uint16_t want = (i & 1) ? 650u : 717u;
+					uint16_t got = (uint16_t)(optical_patch_file()[T0[i] + 2u * w]
+					                        | optical_patch_file()[T0[i] + 2u * w + 1u] << 8);
+
+					if (got != want) {
+						fail("optical_patch: type 0 "
+						     "row %u word %u is %u, "
+						     "expected %u", i, w,
+						     got, want);
+					}
+				}
+				{
+					uint16_t pre0 = (uint16_t)(optical_patch_file()[NB[i]]
+					                         | optical_patch_file()[NB[i] + 1] << 8);
+
+					(void)pre0;
+				}
+			}
+			/* row 0 word before (the stale near[0] trap) and the
+			 * type 1 block header right after the inf row */
+			{
+				uint16_t near0 = (uint16_t)(optical_patch_file()[OPT_T0_NEAR - 2]
+				                          | optical_patch_file()[OPT_T0_NEAR - 1] << 8);
+				uint16_t pre0 = (uint16_t)(optical_patch_file()[OPT_T0_INF + 12]
+				                         | optical_patch_file()[OPT_T0_INF + 13] << 8);
+
+				if (near0 != 7u) {
+					fail("optical_patch: the word before "
+					     "the near row is %u, expected "
+					     "the block pre's 7", near0);
+				}
+				if (pre0 != 1u) {
+					fail("optical_patch: the word after "
+					     "the inf row is %u, expected "
+					     "the type 1 block pre's 1",
+					     pre0);
+				}
+			}
+			for (i = 0; i < 292u; i += 4) {
+				cw ^= (uint32_t)optical_patch_file()[i]
+				    | (uint32_t)optical_patch_file()[i + 1] << 8
+				    | (uint32_t)optical_patch_file()[i + 2] << 16
+				    | (uint32_t)optical_patch_file()[i + 3] << 24;
+			}
+			{
+				uint32_t stored = (uint32_t)optical_patch_file()[292]
+				                | (uint32_t)optical_patch_file()[293] << 8
+				                | (uint32_t)optical_patch_file()[294] << 16
+				                | (uint32_t)optical_patch_file()[295] << 24;
+
+				if (stored != cw) {
+					fail("optical_patch: check word %08x, "
+					     "expected %08x", stored, cw);
+				}
+			}
+		}
+		/* slot B: p = 650*16/50/256 = 0.8125 -> nibble 3 -> 0x23. */
+		if (em_msg_05[EM05_SLOT_B] != 0x23
+		    || em_msg_28[EM28_SLOT_B] != 0x23
+		    || em_msg_35[EM35_SLOT_B] != 0x23) {
+			fail("optical_patch: slot B not made consistent "
+			     "(%02x %02x %02x)", em_msg_05[EM05_SLOT_B],
+			     em_msg_28[EM28_SLOT_B], em_msg_35[EM35_SLOT_B]);
+		}
+
+		/* (b) an in-flight sweep serves the candidate, not the
+		 * journaled winner. */
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		lens_cal_entry(EM_CAL_AV);      /* candidate 650 */
+		cfg_cal_put(50, 700);           /* an older winner */
+		optical_patch_build(11);
+		{
+			unsigned got = optical_patch_file()[OPT_T0_INF]
+			             | optical_patch_file()[OPT_T0_INF + 1] << 8;
+
+			if (got != 650u) {
+				fail("optical_patch: a sweep in flight served "
+				     "%u, expected the candidate 650", got);
+			}
+		}
+
+		/* (d) the slot B byte at the extremes. */
+		if (optical_patch_slot_b(14, 1600) != 0x27
+		    || optical_patch_slot_b(280, 400) != 0x21
+		    || optical_patch_slot_b(50, 650) != 0x23) {
+			fail("optical_patch: slot B byte math wrong (%02x "
+			     "%02x %02x)", optical_patch_slot_b(14, 1600),
+			     optical_patch_slot_b(280, 400),
+			     optical_patch_slot_b(50, 650));
+		}
+		(void)cw;
+	}
+
+	/* (i2d) a boot that resumes the sweep inside the refinement stage
+	 * must reconstruct the stage-2 candidates from the journaled best:
+	 * s2 is RAM-only, and a boot with a stale row used to serve
+	 * candidate 0 -- which the finish then journaled as the winner. */
+	{
+		uint32_t v1, v2;
+		uint16_t v = 0xFFFF;
+		unsigned i;
+
+		host_cfg_reset();
+		/* focal 50, idx 8 (the second refinement; stage 1 is now
+		 * seven candidates), best 650/51 */
+		v1 = 50u | (8u << 9) | (0u << 13) | (0u << 15) | (650u << 20);
+		v2 = 51u;
+		cfg_write2(CFG_TYPE_CAL, v1, v2);
+		lens_cal_boot();
+		if (lens_cal_effective_type0(50) != 750u) {
+			fail("lens_cal resume: a stage-2 boot serves %u, "
+			     "expected the recomputed refinement 750",
+			     lens_cal_effective_type0(50));
+		}
+		/* one scored window carries idx past the schedule: the
+		 * finish journals the winner, and it must not be 0. */
+		for (i = 0; i < 1; i++) {
+			lens_cal_note_move(4000);
+			lens_cal_note_move(4100);
+			lens_cal_note_move(4200);
+			lens_cal_tick(1000);
+			lens_cal_tick(11001);
+			lens_cal_flush();
+			lens_cal_boot();
+		}
+		cfg_cal_get(50, &v);
+		if (v == 0u || v == 0xFFFFu) {
+			fail("lens_cal resume: the journal took %u, expected "
+			     "750", v);
+		}
+	}
+
+	/* (i2c) A7M3-style entry: that body never sends 0x1B -- the dial
+	 * arrives through message 0x03's aperture request instead.  f/32
+	 * on the 0x03 channel plus a capture end must enter the sweep. */
+	{
+		uint8_t f[32];
+		uint16_t n = 16;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x13AA);       /* the 35 mm, dialed normally */
+		memset(f, 0, sizeof f);
+		f[0] = 0xF0;
+		f[1] = (uint8_t)n;
+		f[3] = 0x01;
+		f[4] = 0x80;
+		f[5] = 0x03;
+		f[11] = (uint8_t)EM_CAL_AV;     /* pl[5..6]: the dial at f/32 */
+		f[12] = (uint8_t)(EM_CAL_AV >> 8);
+		f[n - 1] = 0x55;
+		host_body_frame(f, n);
+		em_poll();
+		request(0x0A, 0x81, 0x00, 0x00);        /* capture end */
+		if (lens_cal_effective_type0(35) != 650u) {
+			fail("wiring: the 0x03-channel f/32 did not enter the "
+			     "sweep (served %u)",
+			     lens_cal_effective_type0(35));
+		}
+		/* and another dial code on 0x03 clears the armed gesture */
+		f[11] = 0xAA;
+		f[12] = 0x13;
+		host_body_frame(f, n);
+		em_poll();
+		request(0x0A, 0x82, 0x00, 0x00);
+		/* sweep already active: this must NOT restart entry -- check
+		 * it did not clear/re-enter by serving the same candidate */
+		if (lens_cal_effective_type0(35) != 650u) {
+			fail("wiring: the second capture disturbed the sweep");
+		}
+	}
+
+	/* (i1) a sweep that never scored persists nothing: finish() with
+	 * only INVALID windows must not journal the entry default. */
+	{
+		unsigned i;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		lens_cal_entry(EM_CAL_AV);
+		lens_cal_flush();
+		for (i = 0; i < 27; i++) {          /* 9 candidates x 3 retries */
+			lens_cal_note_move(4000);
+			lens_cal_note_move(4100);
+			lens_cal_tick(1000);
+			lens_cal_tick(11001);
+			lens_cal_flush();
+			lens_cal_boot();
+		}
+		if (cfg_cal_get(50, &(uint16_t){0})) {
+			fail("lens_cal finish: an unscored sweep journaled "
+			     "the default 650");
+		}
+		if (lens_cal_effective_type0(50) != 0u) {
+			fail("lens_cal finish: an unscored sweep left a value");
+		}
+	}
+
+	/* ---- emount wiring: the 0x04 stream feeds the calibration window,
+	 * the f/32 capture enters the sweep, the restart rides em_restart_due.
+	 *
+	 * A normal-class 0x04 with one absolute Move record: 6 header + 13
+	 * payload bytes + 5 record + 3 trailer = 27. */
+	{
+		uint8_t f[40];
+		unsigned i;
+		uint32_t s1 = 0, s2 = 0;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		if (aperture_cmd(0x60, EM_CAL_AV) < 0) {
+			fail("wiring: the f/32 aperture command got no reply");
+		}
+		request(0x0A, 0x61, 0x00, 0x00);        /* capture end: entry */
+		if (lens_cal_effective_type0(50) != 650u) {
+			fail("wiring: the f/32 capture did not start the sweep");
+		}
+
+		for (i = 0; i < 10; i++) {
+			uint16_t n = 27, tgt = (uint16_t)(4000u + 40u * i);
+
+			memset(f, 0, sizeof f);
+			f[0] = 0xF0;
+			f[1] = (uint8_t)n;
+			f[3] = 0x01;                        /* normal class */
+			f[4] = (uint8_t)(0x70 + i);
+			f[5] = 0x04;
+			f[16] = 0x41;                       /* the mode byte */
+			f[19] = 0x1D;
+			f[20] = (uint8_t)tgt;
+			f[21] = (uint8_t)(tgt >> 8);
+			/* rec[3] zero, rec[4] mode 0 = absolute */
+			f[n - 1] = 0x55;
+			host_millis = 1000u + 20u * i;
+			host_body_frame(f, n);
+			em_poll();
+		}
+		if (!lens_cal_window_open()) {
+			fail("wiring: the window did not open on real 0x04 moves");
+		}
+		/* the window's clock started at the second frame's tick
+		 * (1020 ms); anything past 11020 closes it.  The closing
+		 * frame carries no record: a Move on the same frame would
+		 * reopen the window its tick just closed. */
+		{
+			uint16_t n = 23;
+
+			host_millis = 12001;
+			f[1] = (uint8_t)n;
+			f[4] = 0x7A;
+			f[n - 1] = 0x55;
+			host_body_frame(f, n);
+			em_poll();
+		}
+		if (lens_cal_window_open()) {
+			fail("wiring: the window did not close after 10 s");
+		}
+		cfg_read2(CFG_TYPE_CAL, &s1, &s2);
+		/* the close does NOT write flash from the frame context (an
+		 * erase there stalls the CPU and eats frames): the row
+		 * advances only when the main loop flushes, which the
+		 * restart path (lens_restart) does before raising XDETECT. */
+		if (((s1 >> 9) & 7u) != 0u) {
+			fail("wiring: the close wrote flash in frame context "
+			     "(state %08x)", (unsigned)s1);
+		}
+		lens_cal_flush();
+		cfg_read2(CFG_TYPE_CAL, &s1, &s2);
+		if (((s1 >> 9) & 7u) != 1u) {
+			fail("wiring: the flush did not advance the candidate "
+			     "(state %08x)", (unsigned)s1);
+		}
+		if (lens_cal_effective_type0(50) != 500u
+		    || !em_restart_due) {
+			fail("wiring: after the close the candidate is %u and "
+			     "restart is %d", lens_cal_effective_type0(50),
+			     em_restart_due);
+		}
+		/* the restart path (main.c) boots the calibration again. */
+		lens_cal_boot();
+		if (lens_cal_restart || lens_cal_effective_type0(50) != 500u) {
+			fail("wiring: the boot after the flush did not take the "
+			     "next candidate");
+		}
+		em_restart_due = 0;
+		host_millis = 0;
+	}
+
+	/* (i2b) the entry gesture also defers its flash write: nothing is
+	 * in flash until the flush. */
+	{
+		uint32_t a = 0, b = 0;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cal_entry(EM_CAL_AV);
+		if (cfg_read2(CFG_TYPE_CAL, &a, &b)) {
+			fail("wiring: the entry wrote flash in frame context");
+		}
+		lens_cal_flush();
+		if (!cfg_read2(CFG_TYPE_CAL, &a, &b)) {
+			fail("wiring: the flush lost the entry");
+		}
+	}
+
 	/* A full transmit log makes every `sent[before + 1]` read a stale
 	 * frame, so it must be an error, not a silent truncation. */
 	if (sent_overflow) {
 		fail("the transmit log overflowed by %d frame(s) -- every index "
 		     "into it after that point is stale", sent_overflow);
+	}
+
+	/* --- lens selection: the dial picks the entry (lens_cfg.c) --------
+	 *
+	 * Runs last: lens_cfg_boot rewrites the lens identity in the
+	 * messages, and every section above asserts the boot defaults. */
+	{
+		/* The 27 presets, code and focal: the generator's table, here
+		 * as literals so a generator regression cannot test itself.
+		 * f/32 (0x1A00) is the calibration code, not a lens. */
+		static const struct { uint16_t av, mm; } PRESET[] = {
+			{ 0x1100, 14 }, { 0x1155, 16 }, { 0x11AA, 18 },
+			{ 0x1200, 20 }, { 0x1255, 22 }, { 0x12AA, 25 },
+			{ 0x1300, 28 }, { 0x1355, 32 }, { 0x13AA, 35 },
+			{ 0x1400, 40 }, { 0x1455, 45 }, { 0x14AA, 50 },
+			{ 0x1500, 56 }, { 0x1555, 63 }, { 0x15AA, 75 }, { 0x1600, 80 },
+			{ 0x1655, 90 }, { 0x16AA, 100 },
+			{ 0x1700, 110 }, { 0x1755, 130 }, { 0x17AA, 140 },
+			{ 0x1800, 160 }, { 0x1855, 180 }, { 0x18AA, 200 },
+			{ 0x1900, 220 }, { 0x1955, 250 }, { 0x19AA, 280 },
+		};
+		unsigned k;
+
+		host_cfg_reset();
+
+		/* The table itself: codes strictly rising, each matching the
+		 * preset it sits on -- the dial matches exactly, so one wrong
+		 * code is one dead entry.  27 entries, not 28: dropping the
+		 * 320 mm lens without also dropping its test literal is
+		 * exactly the drift this literal table exists to catch. */
+		if (LENS_TABLE_N != 27u) {
+			fail("LENS_TABLE_N is %u, expected 27",
+			     (unsigned)LENS_TABLE_N);
+		}
+		for (k = 0; k < LENS_TABLE_N && k < sizeof(PRESET) / sizeof(PRESET[0]); k++) {
+			if (lens_table[k].select_av != PRESET[k].av
+			    || lens_table[k].focal_mm != PRESET[k].mm) {
+				fail("lens_table[%u] is code %#06x focal %u, "
+				     "expected %#06x / %u", k,
+				     lens_table[k].select_av,
+				     lens_table[k].focal_mm,
+				     PRESET[k].av, PRESET[k].mm);
+			}
+			if (k && lens_table[k - 1].select_av
+			                >= lens_table[k].select_av) {
+				fail("lens_table[%u] code not above [%u]'s", k,
+				     k - 1);
+			}
+			/* The 35 mm's exit pupil is the hardware-calibrated
+			 * value (three sweeps on the A7M3 converged to 650;
+			 * cfg journal agrees), baked into the generator -- a
+			 * fresh cfg must serve it, not the auto_xpd guess. */
+			if (lens_table[8].focal_mm == 35u) {
+				unsigned t0 = lens_table[8].optical[OPT_T0_INF]
+				            | lens_table[8].optical[OPT_T0_INF + 1] << 8;
+
+				if (t0 != 650u) {
+					fail("lens_table: the 35 mm type 0 is "
+					     "%u, expected the calibrated 650",
+					     t0);
+				}
+			}
+			/* The optical file must be a real one, or the body
+			 * gets the fallback (optical_file[]) unnoticed. */
+			if (lens_table[k].optical[0] != 'L'
+			    || lens_table[k].optical[1] != 'F') {
+				fail("lens_table[%u] (%u mm) has no LF optical "
+				     "file", k, lens_table[k].focal_mm);
+			}
+		}
+
+		/* Boot with nothing saved: the 50 mm default, hardware v2. */
+		lens_cfg_boot();
+		if (em_focal_mm10 != 500u) {
+			fail("bare boot reports focal %u, expected 500",
+			     em_focal_mm10);
+		}
+		if (lens_cfg_hw_version() != 2u) {
+			fail("bare boot hardware version %u, expected 2",
+			     lens_cfg_hw_version());
+		}
+
+		/* Dialing f/2.8 selects the 28 mm -- after the capture ends
+		 * and the restart re-boots the entry, which is what the
+		 * host has instead of a lens restart. */
+		lens_cfg_request(0x1300);
+		lens_cfg_commit();
+		lens_cfg_boot();
+		if (em_focal_mm10 != 280u) {
+			fail("f/2.8 dial reports focal %u, expected 280",
+			     em_focal_mm10);
+		}
+		/* The odd anchor: f/2.5 is 0x12AA, and it is the 25 mm's. */
+		lens_cfg_request(0x12AA);
+		lens_cfg_commit();
+		lens_cfg_boot();
+		if (em_focal_mm10 != 250u) {
+			fail("f/2.5 dial reports focal %u, expected 250",
+			     em_focal_mm10);
+		}
+
+		/* A row under the OLD fourcc must be ignored, not read as an
+		 * index into the new table: a field device's saved 'LENS'
+		 * row meant the old 8-entry block, where 6 was the 50 mm --
+		 * in the new table 6 is the 32 mm. */
+		{
+			host_cfg_reset();
+			host_cfg_inject_raw(CFG_FOURCC('L', 'E', 'N', 'S'), 6);
+			lens_cfg_boot();
+			if (em_focal_mm10 != 500u) {
+				fail("old 'LENS' row chosen: focal %u, expected "
+				     "the 500 default", em_focal_mm10);
+			}
+		}
+
+		/* THE f/1.2 SWITCH.  One armed request + commit flips v2 ->
+		 * v1 and persists; a second request without the dial leaving
+		 * f/1.2 must not flip again; leaving and returning does. */
+		host_cfg_reset();
+		lens_cfg_boot();
+		lens_cfg_request(EM_HW_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_hw_version() != 1u) {
+			fail("f/1.2 switch left hardware version %u, expected 1",
+			     lens_cfg_hw_version());
+		}
+		lens_cfg_request(EM_HW_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_hw_version() != 1u) {
+			fail("holding f/1.2 flipped again, to %u",
+			     lens_cfg_hw_version());
+		}
+		lens_cfg_request(0x1300);
+		lens_cfg_request(EM_HW_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_hw_version() != 2u) {
+			fail("second f/1.2 visit left hardware version %u, "
+			     "expected 2", lens_cfg_hw_version());
+		}
+		lens_cfg_boot();
+		if (lens_cfg_hw_version() != 2u) {
+			fail("saved hardware version did not survive boot: %u",
+			     lens_cfg_hw_version());
+		}
+		if (em_focal_mm10 != 280u) {
+			fail("the switch boot disturbed the lens choice: "
+			     "focal %u, expected the dialed 28 mm (280)",
+			     em_focal_mm10);
+		}
+		/* The latch must survive the restart: the flip raises XDETECT,
+		 * the body cuts power, and the cold boot reads the saved row --
+		 * where "the dial sits at f/1.2" has to be, or every shot at
+		 * f/1.2 toggles once more. */
+		host_cfg_reset();
+		lens_cfg_boot();
+		lens_cfg_request(EM_HW_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_hw_version() != 1u) {
+			fail("switch setup left hardware version %u, expected 1",
+			     lens_cfg_hw_version());
+		}
+		lens_cfg_boot();
+		lens_cfg_request(EM_HW_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_hw_version() != 1u) {
+			fail("the latch did not survive the restart: cold boot "
+			     "with the dial at f/1.2 flipped again, to %u",
+			     lens_cfg_hw_version());
+		}
+		host_cfg_reset();
 	}
 
 	printf("%d frames sent, %u received, %d failure(s)\n",

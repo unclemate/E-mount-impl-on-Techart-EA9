@@ -30,11 +30,14 @@ zoom point, 8 focus points, aperture 0 plus the end marker, two focus rows
     gen_optical.py --focal 35 --xpd 34 --bin out.bin
     gen_optical.py --focal 50 --xpd 48.3 --name optical_file_50 > f50.inc
     gen_optical.py --focal 50 --xpd 48.3 --write src/optical_file.c
-    gen_optical.py --defaults src/lens_cfg_optical.h  lens_cfg.c's slot defaults
     gen_optical.py --selftest
 
-The Windows updater builds the same bytes (tools/win_updater/src/OpticalFile.cs);
-cfgblock.py checks every slot of the release image against build() here.
+TYPE0_OVERRIDE pins hardware-calibrated exit-pupil values per focal:
+the 35 mm swept to 650 counts (~40.6 mm) on an A7M3, three independent
+rounds agreeing, so its rows are generated from 650 rather than the
+auto_xpd guess.
+
+--table writes the whole 28-preset lens table (src/lens_table.c).
 """
 import argparse
 import math
@@ -46,7 +49,12 @@ TRAVEL_UM = 4500                 # src/focus_dist.h FOCUS_TRAVEL_UM
 NF = 8
 INF = 0x700
 AP_END = 2645
-LC3 = round(512 * math.log2(1.8))            # 434 = f/1.8
+def lc3_for(fnum):
+    """Type 1 column 0's effective aperture, on the 512-per-stop scale."""
+    return round(512 * math.log2(fnum))
+
+
+LC3 = lc3_for(1.8)                           # 434 = f/1.8
 LC_REST = (1, 848, 1008, None, 3195, 0)
 MODEL = 0x9140
 VERSION = 0x0b
@@ -105,20 +113,51 @@ def auto_xpd(focal):
     return 60
 
 
-def rows(focal, xpd):
-    t0_inf = [round(xpd * 15)] * 6
-    t0_near = [round((xpd + TRAVEL_UM / 1000) * 15)] * 6
+# The focal lengths of the 27 lens presets, one per selectable third stop
+# from f/1.4 to f/28.  The rule the user follows: set the camera's aperture
+# to focal / 10, on the nearest third stop.  f/32 (0x1A00) is not a preset:
+# it is the exit-pupil calibration entry gesture (src/lens_cal.h).
+LENS_FOCALS = (14, 16, 18, 20, 22, 25, 28, 32, 35, 40, 45, 50, 56, 63, 75, 80,
+               90, 100, 110, 130, 140, 160, 180, 200, 220, 250, 280)
+
+# Hardware-calibrated type 0 values, overriding auto_xpd for these focals.
+TYPE0_OVERRIDE = {35: 650}
+
+
+def select_av(focal):
+    """The camera's dial code (u16, 256 x AV + 4096) for a preset focal: the
+    third stop nearest focal / 10.  Third stops sit at AV = n/3, so
+    av = 4096 + (256*n)/3 truncated, with n = round(6*log2(F)).  This
+    reproduces every code a body was logged sending (f/2.8 = 0x1300 through
+    f/6.3 = 0x1555, the old AP_SEL), and f/2.5 = 0x12AA falls out of the
+    truncation -- the rounding variant would give 0x12AB, which no body
+    sends.  Below f/2.5 no body has been logged; those codes are the same
+    series continued, confirmed only on hardware (spec: Review Focus 1)."""
+    n = round(6 * math.log2(focal))
+    return 4096 + (256 * n) // 3
+
+
+def rows(focal, xpd, lc3=LC3):
+    if focal in TYPE0_OVERRIDE:
+        # hardware-calibrated exit pupil: the value replaces xpd*15, and
+        # the closest row keeps the generated 4.5 mm extension gap
+        # (x 15), exactly what optical_patch writes at run time.
+        t0_inf = [TYPE0_OVERRIDE[focal]] * 6
+        t0_near = [TYPE0_OVERRIDE[focal] + 67] * 6
+    else:
+        t0_inf = [round(xpd * 15)] * 6
+        t0_near = [round((xpd + TRAVEL_UM / 1000) * 15)] * 6
     k = 6 - 0.06 * min(max(focal, VIG_MIN), VIG_MAX)
     rise = 512 * math.log2(k)
-    t1 = [round(LC3 + rise * s) for s in SHAPE1]
-    t2 = [round(LC3 + rise * s) for s in SHAPE2]
+    t1 = [round(lc3 + rise * s) for s in SHAPE1]
+    t2 = [round(lc3 + rise * s) for s in SHAPE2]
     return t0_near, t0_inf, t1, t2, k
 
 
-def build(focal, xpd):
+def build(focal, xpd, lc3=LC3):
     fm10 = round(focal * 10)
     axis, _ = focus_axis(fm10)
-    t0n, t0i, t1, t2, _ = rows(focal, xpd)
+    t0n, t0i, t1, t2, _ = rows(focal, xpd, lc3)
 
     def block(near, inf):
         return struct.pack('<5H', 1, 2, 0, 0, NF - 1) + struct.pack('<12H', *near, *inf)
@@ -127,7 +166,7 @@ def build(focal, xpd):
     ed += block(t0n, t0i) + block(t1, t1) + block(t2, t2)
     ed += block(t0n, t0i) + block(*YN_END_T1) + block(*YN_END_T2)
     cs = struct.pack('<4H', 1, NF, 2, 0) + struct.pack('<%dH' % NF, *axis) + struct.pack('<2H', 0, AP_END)
-    lc = struct.pack('<6H', *(LC3 if v is None else v for v in LC_REST))
+    lc = struct.pack('<6H', *(lc3 if v is None else v for v in LC_REST))
     body = b''.join(t + struct.pack('<HI', 8, len(d)) + d
                     for t, d in ((b'ED', ed), (b'CS', cs), (b'LC', lc)))
     f = b'LF' + struct.pack('<HIII', 16, len(body) + 4, VERSION, MODEL) + body
@@ -161,27 +200,50 @@ def show(focal, xpd):
     print('LC[3] %d = f/%.3f' % (LC3, 2 ** (LC3 / 512)))
 
 
-# The focal lengths of lens_cfg.c's default slots.  Keep in step with it.
-DEFAULT_FOCALS = (25, 28, 32, 35, 40, 45, 50, 56)
+def write_table(prefix, fnum):
+    """--table --write PREFIX: emit PREFIX.h and PREFIX.c, the 28 focal-coded
+    presets src/lens_cfg.c serves.  The dial code, the focal and the name
+    travel with each optical file so the firmware keeps them in step."""
+    h = ['/* lens_table.h -- the %d focal-coded lens presets.' % len(LENS_FOCALS),
+         ' * GENERATED by tools/gen_optical.py --table; do not edit.',
+         ' *',
+         ' * The camera\'s aperture dial selects the entry whose code is the',
+         ' * third stop nearest focal / 10: set f/5.0 for the 50 mm, f/2.8 for',
+         ' * the 28 mm.  Every code on the dial from f/1.4 to f/32 picks an',
+         ' * entry -- the dial is a selector, not an exposure control.',
+         ' * Generated from src/optical_file.c\'s layout, one build(focal,',
+         ' * auto_xpd(focal)) per entry. */',
+         '#ifndef LENS_TABLE_H', '#define LENS_TABLE_H', '',
+         '#include <stdint.h>', '',
+         '#define LENS_TABLE_N %du' % len(LENS_FOCALS), '',
+         'struct lens_entry {',
+         '\tuint16_t select_av;  /* the 0x1B aperture value that selects it */',
+         '\tuint16_t focal_mm;',
+         '\tchar     name[64];   /* NUL-padded, as 0x3F pl[1..63] wants */',
+         '\tuint8_t  optical[296];  /* OPTICAL_FILE_LEN, message 0x3B */',
+         '};', '',
+         'extern const struct lens_entry lens_table[LENS_TABLE_N];', '',
+         '#endif /* LENS_TABLE_H */']
+    open(prefix + '.h', 'w').write('\n'.join(h) + '\n')
 
-
-def write_defaults(path):
-    out = ['/* lens_cfg_optical.h -- the optical file of each default slot in lens_cfg.c.',
-           ' * GENERATED by tools/gen_optical.py --defaults; do not edit.  Each is',
-           ' * build(focal, auto_xpd(focal)): what the updater writes for that focal',
-           ' * length with the exit pupil it preselects. */',
-           '#ifndef LENS_CFG_OPTICAL_H', '#define LENS_CFG_OPTICAL_H', '']
-    for fl in DEFAULT_FOCALS:
-        x = auto_xpd(fl)
-        f = build(fl, x)
-        out.append('/* %d mm, exit pupil %d mm */' % (fl, x))
-        out.append('#define LENS_CFG_OPTICAL_%dMM { \\' % fl)
-        for i in range(0, len(f), 12):
-            out.append('\t%s, \\' % ', '.join('0x%02x' % b for b in f[i:i + 12]))
-        out.append('}')
-        out.append('')
-    out.append('#endif /* LENS_CFG_OPTICAL_H */')
-    open(path, 'w').write('\n'.join(out) + '\n')
+    seen_av = set()
+    c = ['/* lens_table.c -- the %d focal-coded lens presets.' % len(LENS_FOCALS),
+         ' * GENERATED by tools/gen_optical.py --table; do not edit. */',
+         '#include "lens_table.h"', '',
+         'const struct lens_entry lens_table[LENS_TABLE_N] = {']
+    for fl in LENS_FOCALS:
+        av = select_av(fl / 10)
+        # The rule must hold or the dial picks a neighbour: fail generation.
+        f_code = 2 ** ((av - 4096) / 512)
+        assert abs(math.log2(f_code / (fl / 10))) <= 1 / 6, (fl, hex(av))
+        assert av not in seen_av, (fl, hex(av), seen_av)
+        seen_av.add(av)
+        f = build(fl, auto_xpd(fl), lc3_for(fnum))
+        c.append('\t{ 0x%04Xu, %du, "%d mm", {' % (av, fl, fl))
+        c.append(c_array(f))
+        c.append('\t} },')
+    c.append('};')
+    open(prefix + '.c', 'w').write('\n'.join(c) + '\n')
 
 
 def current_file():
@@ -213,6 +275,27 @@ def selftest():
     assert check_word(old[:-4]) == struct.unpack_from('<I', old, len(old) - 4)[0]
     # The distance code must equal the C implementation's for spot values.
     assert dist_code(4500, 500) == 384 + log2_q6(50 * 54500 // 4500) - 638
+    # The selection codes: every value a body was logged sending, plus the
+    # two ends.  Truncation, not rounding -- f/2.5 must come out 0x12AA.
+    for f, av in ((1.4, 0x1100), (1.6, 0x1155), (1.8, 0x11AA), (2.0, 0x1200),
+                  (2.2, 0x1255), (2.5, 0x12AA), (2.8, 0x1300), (3.2, 0x1355),
+                  (3.5, 0x13AA), (4.0, 0x1400), (4.5, 0x1455), (5.0, 0x14AA),
+                  (5.6, 0x1500), (6.3, 0x1555), (32.0, 0x1A00)):
+        assert select_av(f) == av, (f, hex(select_av(f)))
+    avs = [select_av(f / 10) for f in LENS_FOCALS]
+    assert all(a < b for a, b in zip(avs, avs[1:])), 'codes not increasing'
+    # The rule the user follows: the code is the third stop nearest focal/10.
+    for f, a in zip(LENS_FOCALS, avs):
+        f_code = 2 ** ((a - 4096) / 512)
+        assert abs(math.log2(f_code / (f / 10))) <= 1 / 6, (f, hex(a))
+    # the calibrated 35 mm preset: its rows are the sweep's winner
+    f35 = build(35, auto_xpd(35))
+    i = f35.find(struct.pack('<12H', *((717,) * 6 + (650,) * 6)))
+    assert i == 42, i   # ED data 26 + header 8 + block pre 10 - 2: the file
+    # interleaves a per-row lead word pair, measured, not derived
+    near = struct.unpack_from('<6H', f35, i)
+    inf = struct.unpack_from('<6H', f35, i + 12)
+    assert near == (717,) * 6 and inf == (650,) * 6, (near, inf)
     print('selftest OK: 296 bytes, layout identical to src/optical_file.c, check word valid')
 
 
@@ -221,7 +304,11 @@ def main():
     ap.add_argument('--focal', type=float, help='focal length, mm')
     ap.add_argument('--xpd', type=float, help='exit pupil distance from the sensor at infinity, mm '
                     '(default: auto_xpd)')
-    ap.add_argument('--defaults', metavar='HEADER', help='write the slot defaults for src/lens_cfg.c')
+    ap.add_argument('--table', action='store_true',
+                    help='write the 28 lens presets to --write PREFIX.h/.c')
+    ap.add_argument('--fnumber', type=float, default=1.8,
+                    help='effective aperture that type 1 column 0 declares '
+                         '(A/B experiment against the hunting signature)')
     ap.add_argument('--bin', help='write the raw file here')
     ap.add_argument('--name', help='print a complete C array definition with this name')
     ap.add_argument('--write', metavar='OPTICAL_FILE_C', help='replace optical_file[] in this source')
@@ -230,8 +317,10 @@ def main():
     if a.selftest:
         selftest()
         return
-    if a.defaults:
-        write_defaults(a.defaults)
+    if a.table:
+        if not a.write:
+            ap.error('--table needs --write PREFIX')
+        write_table(a.write, a.fnumber)
         return
     if a.focal is None:
         ap.error('--focal is required')

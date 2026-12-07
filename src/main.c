@@ -47,6 +47,8 @@
 #include "focus_map.h"
 #include "focus_dist.h"
 #include "lens_cfg.h"
+#include "lens_cal.h"
+#include "optical_patch.h"
 #include "trail.h"
 #include "vdd.h"
 
@@ -159,50 +161,43 @@ static const uint8_t  FOCUS_PAGE[] = { 20, 21, 22, 23, 29, 0, 1, 2, 4 };
  * trail answers it. */
 #define NORM_PAGE       31u
 
-/* THE LENS RESTART, after the 0x0A that ends a capture with a switch, or
- * shot at f/6.3 (emount.c).
- * Save the new entry -- clearing HOME first if f/6.3 asked -- then raise
- * XDETECT so the body sees the lens removed and attaches it again from cold, loading it -- expected, not yet
- * measured.  The flash writes stall the CPU for a few ms; nothing is owed
- * the body between that 0x0A and the restart. */
+/* The CAL page, page 26 -- displacing the old TRAC encoder trace: the
+ * trail page table is fully allocated (main.c page table, no two writers
+ * share a page), and the window record is what a calibration run needs
+ * afterwards (tools/cal_report.py). */
+static void cal_page(const struct lens_cal_report *r)
+{
+	uint32_t w[16];
+	unsigned i;
+
+	for (i = 0; i < 16; i++) {
+		w[i] = 0;
+	}
+	w[0] = EM_DIAG_MAGIC;
+	w[1] = EM_DIAG_FORMAT;
+	w[2] = 0x004C4143u;           /* "CAL\0" */
+	w[3] = ((uint32_t)r->candidate << 16) | r->focal;
+	w[4] = ((uint32_t)r->moves << 16) | r->score;
+	w[5] = ((uint32_t)r->retargets << 16) | r->aborts;
+	w[6] = ((uint32_t)r->stops << 16) | r->flips;
+	w[7] = r->status;
+	diag_page(26u, w, 16);
+}
+
+/* THE LENS RESTART, after the 0x0A that ends a capture that chose another
+ * lens entry or armed the f/1.2 hardware switch (emount.c).
+ * Save the new entry and version, then raise XDETECT so the body sees the
+ * lens removed and attaches it again from cold, loading it -- expected, not
+ * yet measured.  The flash writes stall the CPU for a few ms; nothing is
+ * owed the body between that 0x0A and the restart. */
 static void lens_restart(void)
 {
 	em_restart_due = 0;
+	/* the calibration sweep's deferred writes go to flash here, in main
+	 * context, before the power cut -- never from the frame interrupt */
+	lens_cal_flush();
 	lens_cfg_commit();
 	PORT->Group[0].OUTSET.reg = 1u << EM_PIN_XDETECT;
-}
-
-/* THE BODY'S APERTURE SETTING, BACK TO WIDE OPEN: the aperture ring is
- * reported at f/1.8 until message 0x03 asks for EM_APERTURE_MAX, then back
- * at A.  A ring position, unlike a step, does not depend on which way the
- * body counts.
- *
- * At most AP_RESET_MS with the ring at f/1.8: a body that ignores it is
- * then left at A rather than held at f/1.8.  The next capture that ends
- * away from wide open tries again. */
-#define AP_RESET_MS 1000u
-
-static uint8_t  g_ap_manual;    /* the ring is reported at f/1.8 */
-static uint32_t g_ap_manual_t;  /* millis() when it was first reported */
-
-static void aperture_reset(void)
-{
-	if (em_m03_n == 0) {
-		return;                 /* no 0x03 yet: nothing to judge by */
-	}
-	if (em_m03_aperture > EM_APERTURE_MAX
-	    && (!g_ap_manual
-	        || (uint32_t)(millis() - g_ap_manual_t) < AP_RESET_MS)) {
-		if (!g_ap_manual) {
-			g_ap_manual   = 1;
-			g_ap_manual_t = millis();
-		}
-		em_ap_manual(1);
-	} else {
-		em_ap_manual(0);
-		g_ap_manual     = 0;
-		em_ap_reset_due = 0;
-	}
 }
 
 /* The normal-class histogram, at most once.
@@ -306,7 +301,6 @@ static int8_t  g_move_dir;
 static uint8_t g_leg_silent;
 static void focus_report(void);
 static void build_marker_page(uint32_t page);
-static void trace_page(uint32_t page, unsigned k, const struct servo_result *r);
 
 #define HOME_DUTY       800         /* 31.25%, stock 0x5e00 */
 /* The reset's one boost, for a mechanism that does not break away at
@@ -551,24 +545,6 @@ static void build_marker_page(uint32_t page)
 	w[3] = 0;
 	w[4] = 6;
 	w[5] = 0x41505442u;           /* "BTPA" -- bus off, TX low, XDETECT high */
-	diag_page(page, w, 16);
-}
-
-static void trace_page(uint32_t page, unsigned k, const struct servo_result *r)
-{
-	uint32_t w[16];
-	unsigned i;
-
-	for (i = 0; i < 16; i++) {
-		w[i] = 0;
-	}
-	w[0] = EM_DIAG_MAGIC;
-	w[1] = EM_DIAG_FORMAT;
-	w[2] = 0x54524143u;           /* "TRAC" */
-	w[3] = ((uint32_t)r->trace_n << 16) | (uint32_t)k;
-	for (i = 0; i < r->trace_n && 4 + i / 2 < 16; i++) {
-		w[4 + i / 2] |= (uint32_t)r->trace[i] << (16 * (i % 2));
-	}
 	diag_page(page, w, 16);
 }
 
@@ -1106,7 +1082,6 @@ static void shutdown_park(void)
 			w[13] = (g_flash_boots << 16) | (g_boot & 0xFFFFu);
 			w[15] = 2;
 			diag_page(MOTOR_PAGE0 + 2, w, 16);
-			trace_page(TRACE_PAGE0 + 2, 2, &r);
 		}
 		trail_fhist(FHIST_PAGE);
 		focus_hist_page(FOCUS_LAST_PAGE);
@@ -1639,6 +1614,7 @@ static uint8_t focus_retarget(int32_t *target)
 	g_last_target = c.target;
 	g_move_target = want;
 	*target = want;
+	lens_cal_note_retarget();
 	return 1;
 }
 
@@ -2091,6 +2067,10 @@ static void focus_exec(const struct em_focus_cmd *c)
 		 * a Drive did, that one reports when IT finishes. */
 		g_focus_aborts++;
 		if (g_abort_by_stop) {
+			/* only a body Stop cut a segment: the calibration
+			 * score's abort term (lens_cal.h), not the wider
+			 * replacement count the trail keeps. */
+			lens_cal_note_abort();
 			em_post_event(EM_REC_STOP, 0x01u);
 		}
 	} else if (!g_leg_silent) {
@@ -2196,6 +2176,11 @@ int main(void)
 	em_set_powerdown_handler(powerdown_signal);
 
 	lens_cfg_boot();
+	/* the calibration sweep state, then the optical file it may patch
+	 * (a boot is the only writer: the restart path is a power cycle) */
+	lens_cal_boot();
+	lens_cal_report_cb = cal_page;
+	optical_patch_build(lens_cfg_booted_idx());
 	em_init();
 	em_set_move34_handler(focus_plan34);
 	/* The nearest distance the full extension reaches, at the declared
@@ -2373,11 +2358,13 @@ int main(void)
 		}
 
 		/* LAST, and only when nothing above has work: a new lens entry
-		 * takes a restart, and that waits for everything else. */
-		if (em_restart_due) {
+		 * takes a restart, and that waits for everything else.  The
+		 * calibration window's restart rides here too -- a closed
+		 * window restarts at once, not at the next capture end: a
+		 * half-press pan sends no 0x0A until the shutter is
+		 * released, and the sweep would hang mid-candidate. */
+		if (em_restart_due || lens_cal_restart) {
 			lens_restart();
-		} else if (em_ap_reset_due) {
-			aperture_reset();
 		}
 	}
 }

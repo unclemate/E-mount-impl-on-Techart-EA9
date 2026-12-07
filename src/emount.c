@@ -47,6 +47,7 @@
 #include "em_eic.h"
 #include "optical_file.h"
 #include "lens_cfg.h"
+#include "lens_cal.h"
 
 #define EM_CLASS_INIT     0x02u
 #define EM_CLASS_NORMAL   0x01u
@@ -262,6 +263,7 @@ volatile uint16_t em_aperture_req;
 uint16_t          em_aperture_now = EM_APERTURE_MAX;
 volatile uint8_t  em_restart_due;
 static uint8_t    g_m1b_open;    /* a 0x1B arrived; the next 0x0A ends the capture */
+static uint8_t    g_cal_seen;    /* the last 0x1B was f/32: the capture ends into lens_cal entry */
 volatile uint16_t em_m03_aperture;
 volatile uint16_t em_m03_n;
 volatile uint8_t  em_focus_mf;
@@ -1009,6 +1011,7 @@ static void em_parse_records(const uint8_t *rx, uint16_t end)
 			if (em_stop_n != 0xFFFFu) {
 				em_stop_n++;
 			}
+			lens_cal_note_stop();
 			c.op = EM_OP_STOP;
 			focus_cmd_set(&c);
 			break;
@@ -1028,6 +1031,12 @@ static void em_parse_records(const uint8_t *rx, uint16_t end)
 
 			count16(&em_move_mode_n[r[4] & 0x07u]);
 			move_decode(v, r[4], &c);
+			/* absolute targets only (mode 0, not the 0x7FFF
+			 * no-target sentinel): the calibration window's
+			 * move/flip accounting (lens_cal.h). */
+			if (c.op == EM_OP_MOVE) {
+				lens_cal_note_move(v);
+			}
 			if (c.op != EM_OP_NONE) {
 				focus_cmd_set(&c);
 			}
@@ -1038,6 +1047,7 @@ static void em_parse_records(const uint8_t *rx, uint16_t end)
 			/* rec[1] flags, rec[4] speed, rec[5..6] endpoint A,
 			 * rec[7..8] endpoint B, rec[12..13] centre. */
 			rec_count(EM_REC_SLOT_SCAN);
+			lens_cal_note_scan();
 			count16(&em_scan_unit_n[(r[4] & 0x80u) ? 1 : 0]);
 			c.op          = EM_OP_SCAN;
 			c.scan_flags  = r[1];
@@ -1112,6 +1122,7 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		em_t_first_frame = millis();
 	}
 	em_t_last_frame = millis();
+	lens_cal_tick(millis());
 
 	/* The reply carries the body's sequence number plus one -- 0x53a4
 	 * writes rx[4] + 1 into both status packets.  Held here and stamped at
@@ -1199,7 +1210,18 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		 * is the selection channel now, nothing to reset it to. */
 		if (g_m1b_open) {
 			g_m1b_open = 0;
-			if (lens_changed || lens_hw_toggle) {
+			/* An f/32 capture (g_cal_seen, set at the 0x1B)
+			 * ends the capture into the calibration entry: it
+			 * clears a pending hw toggle itself, and the lens
+			 * restart serves the first candidate (lens_cal.h). */
+			if (g_cal_seen) {
+				g_cal_seen = 0;
+				if (lens_cal_entry(EM_CAL_AV)) {
+					em_restart_due = 1;
+				}
+			}
+			if (lens_changed || lens_hw_toggle
+			    || lens_cal_restart) {
 				em_restart_due = 1;
 			}
 		}
@@ -1227,6 +1249,7 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		 * set, from the template. */
 		em_aperture_now = em_aperture_req;
 		put_aperture_now();
+		g_cal_seen = (em_aperture_req == EM_CAL_AV);
 		lens_cfg_request(em_aperture_req);
 		g_m1b_open = 1;
 	}

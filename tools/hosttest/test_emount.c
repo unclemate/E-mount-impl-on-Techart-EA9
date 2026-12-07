@@ -3245,6 +3245,87 @@ int main(void)
 		(void)cw;
 	}
 
+	/* ---- emount wiring: the 0x04 stream feeds the calibration window,
+	 * the f/32 capture enters the sweep, the restart rides em_restart_due.
+	 *
+	 * A normal-class 0x04 with one absolute Move record: 6 header + 13
+	 * payload bytes + 5 record + 3 trailer = 27. */
+	{
+		uint8_t f[40];
+		unsigned i;
+		uint32_t s1 = 0, s2 = 0;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		if (aperture_cmd(0x60, EM_CAL_AV) < 0) {
+			fail("wiring: the f/32 aperture command got no reply");
+		}
+		request(0x0A, 0x61, 0x00, 0x00);        /* capture end: entry */
+		if (lens_cal_effective_type0(50) != 650u) {
+			fail("wiring: the f/32 capture did not start the sweep");
+		}
+
+		for (i = 0; i < 10; i++) {
+			uint16_t n = 27, tgt = (uint16_t)(4000u + 40u * i);
+
+			memset(f, 0, sizeof f);
+			f[0] = 0xF0;
+			f[1] = (uint8_t)n;
+			f[3] = 0x01;                        /* normal class */
+			f[4] = (uint8_t)(0x70 + i);
+			f[5] = 0x04;
+			f[16] = 0x41;                       /* the mode byte */
+			f[19] = 0x1D;
+			f[20] = (uint8_t)tgt;
+			f[21] = (uint8_t)(tgt >> 8);
+			/* rec[3] zero, rec[4] mode 0 = absolute */
+			f[n - 1] = 0x55;
+			host_millis = 1000u + 20u * i;
+			host_body_frame(f, n);
+			em_poll();
+		}
+		if (!lens_cal_window_open()) {
+			fail("wiring: the window did not open on real 0x04 moves");
+		}
+		/* the window's clock started at the second frame's tick
+		 * (1020 ms); anything past 11020 closes it.  The closing
+		 * frame carries no record: a Move on the same frame would
+		 * reopen the window its tick just closed. */
+		{
+			uint16_t n = 23;
+
+			host_millis = 12001;
+			f[1] = (uint8_t)n;
+			f[4] = 0x7A;
+			f[n - 1] = 0x55;
+			host_body_frame(f, n);
+			em_poll();
+		}
+		if (lens_cal_window_open()) {
+			fail("wiring: the window did not close after 10 s");
+		}
+		cfg_read2(CFG_TYPE_CAL, &s1, &s2);
+		if (((s1 >> 9) & 7u) != 1u) {
+			fail("wiring: the window did not advance the candidate "
+			     "(state %08x)", (unsigned)s1);
+		}
+		if (lens_cal_effective_type0(50) != 500u
+		    || !em_restart_due) {
+			fail("wiring: after the close the candidate is %u and "
+			     "restart is %d", lens_cal_effective_type0(50),
+			     em_restart_due);
+		}
+		/* the restart path (main.c) boots the calibration again. */
+		lens_cal_boot();
+		if (lens_cal_restart || lens_cal_effective_type0(50) != 500u) {
+			fail("wiring: the boot after the close did not take the "
+			     "next candidate");
+		}
+		em_restart_due = 0;
+		host_millis = 0;
+	}
+
 	/* A full transmit log makes every `sent[before + 1]` read a stale
 	 * frame, so it must be an error, not a silent truncation. */
 	if (sent_overflow) {

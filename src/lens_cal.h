@@ -60,4 +60,13 @@ int lens_cal_window_open(void);
  * path should restart the lens so the next candidate is served. */
 extern volatile uint8_t lens_cal_restart;
 
+/* What one scoring window saw, for the debug trail (main.c writes the CAL
+ * page); NULL in every configuration that does not want it. */
+struct lens_cal_report {
+	uint16_t focal, candidate, score;
+	uint16_t moves, aborts, retargets, flips, stops;
+	uint8_t  status;        /* 0 scored, 1 INVALID, 2 retries exhausted */
+};
+extern void (*lens_cal_report_cb)(const struct lens_cal_report *r);
+
 #endif /* LENS_CAL_H */

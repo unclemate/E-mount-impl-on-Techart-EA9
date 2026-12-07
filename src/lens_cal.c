@@ -40,6 +40,27 @@ static uint8_t  have_target;
 static int8_t   last_dir;       /* -1 down, +1 up */
 
 volatile uint8_t lens_cal_restart;
+void (*lens_cal_report_cb)(const struct lens_cal_report *r);
+
+static uint16_t candidate(uint8_t idx);
+
+static void report(uint8_t status)
+{
+	if (lens_cal_report_cb) {
+		struct lens_cal_report r;
+
+		r.focal      = s_focal;
+		r.candidate  = candidate(s_idx);
+		r.score      = (uint16_t)(s_best == candidate(s_idx) ? s_best_score : 0xFFFFu);
+		r.moves      = moves;
+		r.aborts     = aborts;
+		r.retargets  = retargets;
+		r.flips      = flips;
+		r.stops      = stops;
+		r.status     = status;
+		lens_cal_report_cb(&r);
+	}
+}
 
 static uint16_t candidate(uint8_t idx)
 {
@@ -119,6 +140,7 @@ static void close_window(void)
 			persist();
 			/* same candidate: no restart is needed */
 		}
+		report(s_retries == 0 ? 2u : 1u);
 		return;
 	}
 
@@ -141,6 +163,7 @@ static void close_window(void)
 		return;
 	}
 	persist();
+	report(0u);
 	lens_cal_restart = 1;
 }
 

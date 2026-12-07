@@ -161,6 +161,29 @@ static const uint8_t  FOCUS_PAGE[] = { 20, 21, 22, 23, 29, 0, 1, 2, 4 };
  * trail answers it. */
 #define NORM_PAGE       31u
 
+/* The CAL page, page 26 -- displacing the old TRAC encoder trace: the
+ * trail page table is fully allocated (main.c page table, no two writers
+ * share a page), and the window record is what a calibration run needs
+ * afterwards (tools/cal_report.py). */
+static void cal_page(const struct lens_cal_report *r)
+{
+	uint32_t w[16];
+	unsigned i;
+
+	for (i = 0; i < 16; i++) {
+		w[i] = 0;
+	}
+	w[0] = EM_DIAG_MAGIC;
+	w[1] = EM_DIAG_FORMAT;
+	w[2] = 0x004C4143u;           /* "CAL\0" */
+	w[3] = ((uint32_t)r->candidate << 16) | r->focal;
+	w[4] = ((uint32_t)r->moves << 16) | r->score;
+	w[5] = ((uint32_t)r->retargets << 16) | r->aborts;
+	w[6] = ((uint32_t)r->stops << 16) | r->flips;
+	w[7] = r->status;
+	diag_page(26u, w, 16);
+}
+
 /* THE LENS RESTART, after the 0x0A that ends a capture that chose another
  * lens entry or armed the f/1.2 hardware switch (emount.c).
  * Save the new entry and version, then raise XDETECT so the body sees the
@@ -275,7 +298,6 @@ static int8_t  g_move_dir;
 static uint8_t g_leg_silent;
 static void focus_report(void);
 static void build_marker_page(uint32_t page);
-static void trace_page(uint32_t page, unsigned k, const struct servo_result *r);
 
 #define HOME_DUTY       800         /* 31.25%, stock 0x5e00 */
 /* The reset's one boost, for a mechanism that does not break away at
@@ -520,24 +542,6 @@ static void build_marker_page(uint32_t page)
 	w[3] = 0;
 	w[4] = 6;
 	w[5] = 0x41505442u;           /* "BTPA" -- bus off, TX low, XDETECT high */
-	diag_page(page, w, 16);
-}
-
-static void trace_page(uint32_t page, unsigned k, const struct servo_result *r)
-{
-	uint32_t w[16];
-	unsigned i;
-
-	for (i = 0; i < 16; i++) {
-		w[i] = 0;
-	}
-	w[0] = EM_DIAG_MAGIC;
-	w[1] = EM_DIAG_FORMAT;
-	w[2] = 0x54524143u;           /* "TRAC" */
-	w[3] = ((uint32_t)r->trace_n << 16) | (uint32_t)k;
-	for (i = 0; i < r->trace_n && 4 + i / 2 < 16; i++) {
-		w[4 + i / 2] |= (uint32_t)r->trace[i] << (16 * (i % 2));
-	}
 	diag_page(page, w, 16);
 }
 
@@ -1075,7 +1079,6 @@ static void shutdown_park(void)
 			w[13] = (g_flash_boots << 16) | (g_boot & 0xFFFFu);
 			w[15] = 2;
 			diag_page(MOTOR_PAGE0 + 2, w, 16);
-			trace_page(TRACE_PAGE0 + 2, 2, &r);
 		}
 		trail_fhist(FHIST_PAGE);
 		focus_hist_page(FOCUS_LAST_PAGE);
@@ -2173,6 +2176,7 @@ int main(void)
 	/* the calibration sweep state, then the optical file it may patch
 	 * (a boot is the only writer: the restart path is a power cycle) */
 	lens_cal_boot();
+	lens_cal_report_cb = cal_page;
 	optical_patch_build(lens_cfg_booted_idx());
 	em_init();
 	em_set_move34_handler(focus_plan34);

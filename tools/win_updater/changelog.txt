@@ -1,3 +1,13 @@
+Firmware 2.7 (7 December 2026)
+
+- Self-learning exit pupil distance: shoot once at f/32 to start the
+  calibration. While it runs the adapter restarts roughly every 10 s
+  (the USB device re-enumerates each time) -- this is normal. A full
+  sweep takes a dozen-odd restarts; the result is then saved per focal
+  length and survives power-off.
+- The calibration is a camera-side gesture the updater cannot perform.
+  Re-run it after mounting a different make of lens at the same focal.
+
 Firmware 2.6 (6 December 2026)
 
 - 28 lens presets are built in: set the camera's aperture dial to

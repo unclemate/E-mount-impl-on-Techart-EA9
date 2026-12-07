@@ -16,7 +16,7 @@ namespace EA9Updater
     {
         // The version START declares to the bootloader (what ea9flash.py
         // --check reports afterwards).  Keep it in step with message 0x07.
-        public static readonly byte[] DeclaredVersion = { 2, 6, 0 };
+        public static readonly byte[] DeclaredVersion = { 2, 7, 0 };
 
         readonly byte[] image;
 

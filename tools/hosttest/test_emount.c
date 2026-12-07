@@ -36,8 +36,11 @@ extern uint32_t host_us;
 void host_body_frame(const uint8_t *frame, uint16_t len);
 void host_cfg_reset(void);
 unsigned host_cfg_inject_raw(uint32_t type, uint32_t value);
+uint32_t *host_cfg_slot_mem(unsigned slot);
 void host_frame_sync(void);
 int  host_cs_released(void);
+
+#include "cfg.h"
 
 static int failures;
 
@@ -2882,6 +2885,62 @@ int main(void)
 		em_poll();
 		if (sent_n != before + 2 || sent[before + 1][6] != 0x00) {
 			fail("0x10 hold: not answered \"ready\" once released");
+		}
+	}
+
+	/* ---- cfg two-value records and the CALR results journal ----
+	 *
+	 * The exit-pupil calibration keeps its in-flight sweep in a
+	 * five-word 'CAL2' record and its per-focal winners in an
+	 * append-only 'CALR' journal row.  The logic lives in cfg.c, so
+	 * what is tested here is the record logic, not the shim. */
+	{
+		uint32_t a = 0, b = 0;
+		uint16_t v = 0xbeef;
+
+		host_cfg_reset();
+
+		cfg_write2(CFG_FOURCC('C', 'A', 'L', '2'), 0x12345678u, 0x9abcdef0u);
+		if (!cfg_read2(CFG_FOURCC('C', 'A', 'L', '2'), &a, &b)
+		    || a != 0x12345678u || b != 0x9abcdef0u) {
+			fail("cfg_read2: got set=%d %08x %08x",
+			     cfg_read2(CFG_FOURCC('C', 'A', 'L', '2'), &a, &b),
+			     a, b);
+		}
+
+		/* A write cut off between the two pairs must read as
+		 * "not set": the second pair's copies disagree. */
+		host_cfg_slot_mem(4)[4] ^= 0x1u;
+		if (cfg_read2(CFG_FOURCC('C', 'A', 'L', '2'), &a, &b)) {
+			fail("cfg_read2: a torn second pair read as set");
+		}
+
+		host_cfg_reset();
+		cfg_cal_put(50, 650);
+		cfg_cal_put(35, 900);
+		cfg_cal_put(50, 700);
+		if (!cfg_cal_get(50, &v) || v != 700) {
+			fail("cfg_cal_get(50): got %d / %u", cfg_cal_get(50, &v), v);
+		}
+		if (!cfg_cal_get(35, &v) || v != 900) {
+			fail("cfg_cal_get(35): got %d / %u", cfg_cal_get(35, &v), v);
+		}
+		if (cfg_cal_get(28, &v)) {
+			fail("cfg_cal_get(28): a focal never calibrated read as set");
+		}
+
+		/* A torn journal entry (value word still blank) is skipped:
+		 * the focal went down, the value never did -- and the
+		 * previous entry for the focal stands. */
+		cfg_cal_put(50, 750);
+		host_cfg_slot_mem(5)[7] = 0xFFFFFFFFu;
+		if (!cfg_cal_get(50, &v) || v != 700) {
+			fail("cfg_cal_get(50): the torn entry did not fall "
+			     "back to the previous one (set=%d, %u)",
+			     cfg_cal_get(50, &v), v);
+		}
+		if (!cfg_cal_get(35, &v) || v != 900) {
+			fail("cfg_cal_get(35): the torn entry damaged another");
 		}
 	}
 

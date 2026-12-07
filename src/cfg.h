@@ -12,7 +12,8 @@
  *
  *   ea9flash.py --dump 0x1c000:0x400
  *
- * Rows: 0 unused (an old HOME), 1 LENS, 2 HOME, 3 HW.
+ * Rows: 0 unused (an old HOME), 1 LENS, 2 HOME, 3 HW, 4 CAL (the exit-pupil
+ * sweep in flight), 5 CALR (the per-focal results journal).
  */
 #ifndef CFG_H
 #define CFG_H
@@ -33,6 +34,17 @@
  * switch).  Absent reads as 2. */
 #define CFG_TYPE_HW     CFG_FOURCC('H', 'W', 'V', '2')
 
+/* The exit-pupil sweep in flight (lens_cal.h): v1 packs the sweep state,
+ * v2 the best score so far. */
+#define CFG_TYPE_CAL    CFG_FOURCC('C', 'A', 'L', '2')
+
+/* Per-focal calibration winners, an append-only journal: entries of two
+ * words, {focal u16, value u16}, the latest entry for a focal winning.
+ * The row is erased once and then only appended to -- NOR programming
+ * clears bits, so an append needs no erase and a torn entry reads as
+ * blank. */
+#define CFG_TYPE_CALRES CFG_FOURCC('C', 'A', 'L', 'R')
+
 /* 1 and *value set if a valid record exists, else 0. */
 int  cfg_read(uint32_t type, uint32_t *value);
 
@@ -43,5 +55,30 @@ void cfg_write(uint32_t type, uint32_t value);
 /* Makes the type's record read as "not set", by programming its type word to
  * 0 -- no erase.  Nothing if it is not set already. */
 void cfg_clear(uint32_t type);
+
+/* Two-value form of the record above, for the sweep state: layout
+ * type, v1, v1, v2, v2; valid only when both pairs agree, so a write cut
+ * off between them reads as "not set". */
+int  cfg_read2(uint32_t type, uint32_t *v1, uint32_t *v2);
+void cfg_write2(uint32_t type, uint32_t v1, uint32_t v2);
+
+/* The CALR journal.  put appends {focal, value} to the row (latest wins);
+ * get scans for the last entry of `focal`, 0 = none. */
+void cfg_cal_put(uint16_t focal, uint16_t value);
+int  cfg_cal_get(uint16_t focal, uint16_t *value);
+
+/* ---- the hardware port (nvm.c on the chip, shim.c on the host) ----
+ *
+ * cfg.c holds the record logic and only these three calls touch flash, so
+ * the logic compiles and tests unmodified on the host. */
+#define CFG_ROW_WORDS 64u                  /* one 256-byte row of u32 */
+
+/* The row's words: blank words read 0xFFFFFFFF. */
+const volatile uint32_t *cfgp_row(unsigned slot);
+/* Erases the row back to blank. */
+void cfgp_erase(unsigned slot);
+/* Programs `n` words at `word_off`.  Only 1 -> 0 transitions are real in
+ * NOR flash; the caller never relies on 0 -> 1. */
+void cfgp_write(unsigned slot, unsigned word_off, const uint32_t *w, unsigned n);
 
 #endif

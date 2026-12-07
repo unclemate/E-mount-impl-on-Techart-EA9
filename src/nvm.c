@@ -76,3 +76,21 @@ void nvm_cfg_write(uint32_t addr, const uint32_t *w, uint32_t words)
 {
 	nvm_write(addr, w, words, NVM_CFG_BASE, NVM_CFG_END);
 }
+
+/* ---- the cfg port (cfg.h): the logic in cfg.c runs on the host too, so
+ * only these three touch flash. ---- */
+
+const volatile uint32_t *cfgp_row(unsigned slot)
+{
+	return (const volatile uint32_t *)(NVM_CFG_BASE + slot * NVM_ROW_SIZE);
+}
+
+void cfgp_erase(unsigned slot)
+{
+	nvm_cfg_erase_row(NVM_CFG_BASE + slot * NVM_ROW_SIZE);
+}
+
+void cfgp_write(unsigned slot, unsigned word_off, const uint32_t *w, unsigned n)
+{
+	nvm_cfg_write(NVM_CFG_BASE + slot * NVM_ROW_SIZE + word_off * 4u, w, n);
+}

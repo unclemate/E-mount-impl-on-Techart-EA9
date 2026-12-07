@@ -41,6 +41,7 @@ void host_frame_sync(void);
 int  host_cs_released(void);
 
 #include "cfg.h"
+#include "lens_cal.h"
 
 static int failures;
 
@@ -2941,6 +2942,193 @@ int main(void)
 		}
 		if (!cfg_cal_get(35, &v) || v != 900) {
 			fail("cfg_cal_get(35): the torn entry damaged another");
+		}
+	}
+
+	/* ---- lens_cal: entry, candidate schedule, window scoring ----
+	 *
+	 * A "boot" here is host_cfg_reset() (blank flash) followed by
+	 * lens_cal_boot(); across the boots of one sweep the shim's RAM
+	 * keeps the 'CAL2' row, as flash would. */
+
+	/* (h) entry with a pending hw toggle: one gesture must not do
+	 * both. */
+	{
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);            /* the 50 mm */
+		lens_hw_toggle = 1;
+		if (!lens_cal_entry(EM_CAL_AV)) {
+			fail("lens_cal_entry: the f/32 gesture did not enter");
+		}
+		if (lens_hw_toggle != 0) {
+			fail("lens_cal_entry: the hw toggle survived the entry");
+		}
+		if (lens_cal_entry(EM_CAL_AV)) {
+			fail("lens_cal_entry: a second gesture entered twice");
+		}
+	}
+
+	/* (c) flip detection: 1000 -> 1100 (up), 1092 (inside the 8-count
+	 * deadband, ignored), the 0x7FFF no-target sentinel (ignored),
+	 * 1020 (down: one flip), then up again. */
+	{
+		static const uint16_t T[] = { 1000, 1100, 1092, 0x7FFF, 1020,
+		                              1060, 1100, 1140, 1180 };
+		unsigned i;
+		uint32_t s1, s2;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		if (!lens_cal_entry(EM_CAL_AV)) {
+			fail("lens_cal flips: entry failed");
+		}
+		for (i = 0; i < sizeof T / sizeof T[0]; i++) {
+			lens_cal_note_move(T[i]);
+			lens_cal_tick(1000u + 20u * i);
+		}
+		lens_cal_tick(11001);
+		if (!cfg_read2(CFG_TYPE_CAL, &s1, &s2) || s2 != 50u) {
+			/* 8 accepted moves; directions up, down, up: 2
+			 * flips -> (2*2)*100/8 = 50. */
+			fail("lens_cal flips: score is %u, expected 50 "
+			     "(state %08x)", (unsigned)s2, (unsigned)s1);
+		}
+	}
+
+	/* (a) the scoring vector: {moves 10, aborts 2, retargets 1,
+	 * flips 4, stops 1} -> faults 19, score 19*100/10 = 190. */
+	{
+		static const uint16_t T[] = { 4000, 4100, 4020, 4120, 4020,
+		                              4120, 4220, 4320, 4420, 4520 };
+		unsigned i;
+		uint32_t s1 = 0, s2 = 0;
+		uint16_t served;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		lens_cal_entry(EM_CAL_AV);
+		served = lens_cal_effective_type0(50);
+		for (i = 0; i < sizeof T / sizeof T[0]; i++) {
+			lens_cal_note_move(T[i]);
+			if (i == 2 || i == 4) {
+				lens_cal_note_abort();
+			}
+			if (i == 5) {
+				lens_cal_note_retarget();
+				lens_cal_note_stop();
+			}
+			lens_cal_tick(1000u + 20u * i);
+		}
+		lens_cal_tick(11001);
+		cfg_read2(CFG_TYPE_CAL, &s1, &s2);
+		if (lens_cal_window_open()) {
+			fail("lens_cal score: the window did not close at 10 s");
+		}
+		if (!(s2 == 190u && served == 650u)) {
+			fail("lens_cal score: state %08x score %u served %u, "
+			     "expected 650 served and 170 recorded",
+			     (unsigned)s1, (unsigned)s2, served);
+		}
+	}
+
+	/* (d) three INVALID windows advance past the candidate. */
+	{
+		unsigned i;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		lens_cal_entry(EM_CAL_AV);
+		for (i = 0; i < 3; i++) {
+			if (lens_cal_effective_type0(50) != 650u) {
+				fail("lens_cal INVALID: window %u serves %u, "
+				     "expected 650", i,
+				     lens_cal_effective_type0(50));
+			}
+			/* 2 moves: under the 6-move floor, so INVALID. */
+			lens_cal_note_move(4000);
+			lens_cal_note_move(4100);
+			lens_cal_tick(1000);
+			lens_cal_tick(11001);
+			lens_cal_boot();        /* next boot */
+		}
+		lens_cal_boot();
+		if (lens_cal_effective_type0(50) != 500u) {
+			fail("lens_cal INVALID: the 4th boot serves %u, "
+			     "expected the next candidate 500",
+			     lens_cal_effective_type0(50));
+		}
+	}
+
+	/* (b)+(e) the seven-boot schedule, ties broken by schedule order. */
+	{
+		static const uint16_t SEQ[] = { 650, 500, 900, 1200, 1600 };
+		unsigned boot, i;
+		uint16_t seen[7], cand;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		if (!lens_cal_entry(EM_CAL_AV)) {
+			fail("lens_cal schedule: entry failed");
+		}
+		for (boot = 0; boot < 7; boot++) {
+			seen[boot] = lens_cal_effective_type0(50);
+			/* a clean window: 8 moves, no faults -> score 0. */
+			for (i = 0; i < 8; i++) {
+				lens_cal_note_move(4000u + 40u * i);
+				lens_cal_tick(1000u + 20u * i);
+			}
+			lens_cal_tick(11001);
+			lens_cal_boot();        /* next boot */
+		}
+		/* stage 1: 650 500 900 1200 1600; stage 2 around the
+		 * schedule-order winner 650: 550, 750. */
+		if (memcmp(seen, (const uint16_t[]){ 650, 500, 900, 1200, 1600,
+		                                    550, 750 },
+			   sizeof seen) != 0) {
+			fail("lens_cal schedule: served %u %u %u %u %u %u %u",
+			     seen[0], seen[1], seen[2], seen[3], seen[4],
+			     seen[5], seen[6]);
+		}
+		cand = 0;
+		if (!cfg_cal_get(50, &cand) || cand != 650u) {
+			fail("lens_cal schedule: the winner is %d / %u, "
+			     "expected 650 (all tied -> schedule order)",
+			     cfg_cal_get(50, &cand), cand);
+		}
+		if (lens_cal_effective_type0(50) != 650u) {
+			fail("lens_cal schedule: a calibrated boot does not "
+			     "serve the winner");
+		}
+		if (cfg_read2(CFG_TYPE_CAL, &(uint32_t){0}, &(uint32_t){0})) {
+			fail("lens_cal schedule: the in-flight row survived "
+			     "completion");
+		}
+	}
+
+	/* (f) is asserted inside (b): cfg_cal_get after completion. */
+
+	/* (g) the idle timeout: > 20 boots with no scored window resolve
+	 * the sweep, leaving nothing behind. */
+	{
+		unsigned boot;
+
+		host_cfg_reset();
+		lens_cal_boot();
+		lens_cfg_request(0x14AA);
+		lens_cal_entry(EM_CAL_AV);
+		for (boot = 0; boot < 21; boot++) {
+			lens_cal_boot();
+		}
+		if (cfg_read2(CFG_TYPE_CAL, &(uint32_t){0}, &(uint32_t){0})) {
+			fail("lens_cal idle: the sweep survived 21 idle boots");
+		}
+		if (lens_cal_effective_type0(50) != 0u) {
+			fail("lens_cal idle: an unscored sweep left a value");
 		}
 	}
 

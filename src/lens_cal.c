@@ -1,0 +1,288 @@
+/* lens_cal.c -- the exit-pupil calibration sweep (lens_cal.h).
+ *
+ * Pure integer logic; the only I/O is the cfg records, so the host tests
+ * run this file unmodified against the shim's RAM flash.
+ */
+#include "lens_cal.h"
+#include "cfg.h"
+#include "emount.h"
+#include "lens_cfg.h"
+
+#define WINDOW_MS    10000u
+#define MIN_MOVES    6u          /* fewer: INVALID, the candidate is retried */
+#define MAX_RETRIES  3u          /* INVALID x3 advances the candidate unscored */
+#define IDLE_BOOTS   20u         /* boots with no scored window: sweep dies */
+#define STAGE1_N     5u
+#define SCHEDULE_N   7u          /* stage 1 + two refinements */
+#define SCORE_CAP    0xFFFFu
+#define SENTINEL     0x7FFFu
+
+/* The stage-1 schedule, nearest the physical anchor first: ties in score
+ * go to the earliest candidate, so the most plausible value wins them. */
+static const uint16_t stage1[STAGE1_N] = { 650, 500, 900, 1200, 1600 };
+
+static uint8_t  sweep;          /* a sweep is in flight */
+static uint16_t s_focal;        /* the focal the sweep is bound to, mm */
+static uint8_t  s_idx;          /* 0..SCHEDULE_N-1: the candidate being served */
+static uint8_t  s_retries;      /* consecutive INVALID windows */
+static uint8_t  s_idle;         /* consecutive boots with no scored window */
+static uint16_t s_best;         /* the best value so far */
+static uint16_t s_best_score;
+static uint16_t s2[2];          /* the stage-2 refinements, frozen at entry */
+
+/* The window. */
+static uint8_t  win_open;
+static uint8_t  win_timed;      /* the first tick after opening starts it */
+static uint32_t win_start_ms;
+static uint16_t moves, aborts, retargets, flips, stops;
+static uint16_t last_target;    /* last accepted target */
+static uint8_t  have_target;
+static int8_t   last_dir;       /* -1 down, +1 up */
+
+volatile uint8_t lens_cal_restart;
+
+static uint16_t candidate(uint8_t idx)
+{
+	if (idx < STAGE1_N) {
+		return stage1[idx];
+	}
+	return s2[idx - STAGE1_N];
+}
+
+/* v1 = focal | idx<<9 | retries<<12 | idle<<14 | best<<19, v2 = score. */
+static void persist(void)
+{
+	uint32_t v1 = (uint32_t)s_focal
+	            | (uint32_t)s_idx << 9
+	            | (uint32_t)s_retries << 12
+	            | (uint32_t)s_idle << 14
+	            | (uint32_t)s_best << 19;
+
+	cfg_write2(CFG_TYPE_CAL, v1, s_best_score);
+}
+
+static void unpack(uint32_t v1, uint32_t v2)
+{
+	s_focal      = (uint16_t)(v1 & 0x1FFu);
+	s_idx        = (uint8_t)((v1 >> 9) & 7u);
+	s_retries    = (uint8_t)((v1 >> 12) & 3u);
+	s_idle       = (uint8_t)((v1 >> 14) & 31u);
+	s_best       = (uint16_t)((v1 >> 19) & 0x7FFu);
+	s_best_score = (uint16_t)v2;
+}
+
+static void freeze_stage2(void)
+{
+	s2[0] = (uint16_t)(s_best >= 100u ? s_best - 100u : 200u);
+	s2[1] = (uint16_t)(s_best + 100u <= 4095u ? s_best + 100u : 4095u);
+}
+
+/* The schedule is exhausted: journal the winner, clear the row, stop. */
+static void finish(void)
+{
+	cfg_cal_put(s_focal, s_best);
+	cfg_clear(CFG_TYPE_CAL);
+	sweep = 0;
+	lens_cal_restart = 1;
+}
+
+/* Advance to the next candidate; 1 if the sweep went on, 0 if it ended. */
+static int advance(void)
+{
+	s_retries = 0;
+	if (++s_idx >= SCHEDULE_N) {
+		return 0;
+	}
+	if (s_idx == STAGE1_N) {
+		freeze_stage2();
+	}
+	return 1;
+}
+
+/* The window closed: score it and move the sweep on. */
+static void close_window(void)
+{
+	uint32_t score;
+	uint16_t cand = candidate(s_idx);
+
+	win_open = 0;
+	if (moves < MIN_MOVES) {
+		/* INVALID: the same candidate is served again; three of
+		 * these in a row advance unscored, so a focal the user
+		 * never shoots cannot wedge the sweep. */
+		if (++s_retries >= MAX_RETRIES && advance()) {
+			persist();
+			lens_cal_restart = 1;
+		} else if (s_retries >= MAX_RETRIES) {
+			finish();
+		} else {
+			persist();
+			/* same candidate: no restart is needed */
+		}
+		return;
+	}
+
+	score = (4u * (uint32_t)aborts + 2u * (uint32_t)retargets
+	         + 2u * (uint32_t)flips + (uint32_t)stops) * 100u / moves;
+	if (moves > 200u) {
+		score += moves - 200u;
+	}
+	if (score > SCORE_CAP) {
+		score = SCORE_CAP;
+	}
+	if (score < s_best_score) {
+		/* strictly lower wins: ties keep the earlier candidate. */
+		s_best = cand;
+		s_best_score = (uint16_t)score;
+	}
+	s_idle = 0;
+	if (!advance()) {
+		finish();
+		return;
+	}
+	persist();
+	lens_cal_restart = 1;
+}
+
+void lens_cal_boot(void)
+{
+	uint32_t v1, v2;
+
+	win_open = 0;
+	win_timed = 0;
+	moves = aborts = retargets = flips = stops = 0;
+	have_target = 0;
+	if (!cfg_read2(CFG_TYPE_CAL, &v1, &v2)) {
+		sweep = 0;
+		return;
+	}
+	unpack(v1, v2);
+	sweep = 1;
+	lens_cal_restart = 0;
+	if (++s_idle > IDLE_BOOTS) {
+		/* left alone for too long: keep the best so far, if any
+		 * window ever scored, and stop. */
+		if (s_best_score != SCORE_CAP) {
+			cfg_cal_put(s_focal, s_best);
+		}
+		cfg_clear(CFG_TYPE_CAL);
+		sweep = 0;
+		return;
+	}
+	persist();
+}
+
+int lens_cal_entry(uint16_t av)
+{
+	if (av != EM_CAL_AV || sweep) {
+		return 0;
+	}
+	/* the gesture must not also flip the hardware version (main.c
+	 * commits both through the same restart path). */
+	lens_hw_toggle = 0;
+	s_focal = lens_cfg_selected_focal_mm();
+	s_idx = 0;
+	s_retries = 0;
+	s_idle = 0;
+	s_best = stage1[0];
+	s_best_score = SCORE_CAP;       /* any scored window beats "none" */
+	sweep = 1;
+	win_open = 0;
+	win_timed = 0;
+	moves = aborts = retargets = flips = stops = 0;
+	have_target = 0;
+	persist();
+	return 1;
+}
+
+uint16_t lens_cal_effective_type0(uint16_t focal_mm)
+{
+	uint16_t v;
+
+	if (sweep && focal_mm == s_focal) {
+		return candidate(s_idx);
+	}
+	if (cfg_cal_get(focal_mm, &v)) {
+		return v;
+	}
+	return 0;
+}
+
+int lens_cal_window_open(void)
+{
+	return win_open;
+}
+
+void lens_cal_tick(uint32_t ms)
+{
+	if (!win_open) {
+		return;
+	}
+	if (!win_timed) {
+		win_start_ms = ms;
+		win_timed = 1;
+		return;
+	}
+	if (ms - win_start_ms >= WINDOW_MS) {
+		close_window();
+	}
+}
+
+void lens_cal_note_move(uint16_t target)
+{
+	int16_t d;
+
+	if (!sweep || target == SENTINEL) {
+		return;
+	}
+	win_open = 1;
+	if (moves < 0xFFFF) {
+		moves++;
+	}
+	if (have_target) {
+		d = (int16_t)(target - last_target);
+		if (d > 8 || d < -8) {
+			int8_t dir = (d > 0) ? 1 : -1;
+
+			if (dir != last_dir) {
+				/* the first direction sets the baseline;
+				 * only changes after it are flips. */
+				if (last_dir != 0 && flips < 0xFFFF) {
+					flips++;
+				}
+				last_dir = dir;
+			}
+		}
+	} else {
+		last_dir = 0;
+	}
+	have_target = 1;
+	last_target = target;
+}
+
+void lens_cal_note_abort(void)
+{
+	if (win_open && aborts < 0xFFFF) {
+		aborts++;
+	}
+}
+
+void lens_cal_note_retarget(void)
+{
+	if (win_open && retargets < 0xFFFF) {
+		retargets++;
+	}
+}
+
+void lens_cal_note_stop(void)
+{
+	if (win_open && stops < 0xFFFF) {
+		stops++;
+	}
+}
+
+void lens_cal_note_scan(void)
+{
+	/* scans are not in the score: an AF-C session escalates to Scan on
+	 * every loss, and the flip/abort terms already carry that. */
+}

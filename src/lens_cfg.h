@@ -26,6 +26,10 @@
 
 uint8_t lens_cfg_hw_version(void);
 
+/* The focal length, mm, of the entry last chosen -- the preset the user
+ * was shooting when a gesture fired (the calibration sweep binds to it). */
+uint16_t lens_cfg_selected_focal_mm(void);
+
 /* Reads the saved hardware version and entry, applies the entry.  Before
  * em_init, which copies it into the messages. */
 void lens_cfg_boot(void);

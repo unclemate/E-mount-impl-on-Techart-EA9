@@ -24,6 +24,11 @@ uint8_t lens_cfg_hw_version(void)
 	return g_hw_version;
 }
 
+uint16_t lens_cfg_selected_focal_mm(void)
+{
+	return lens_table[g_sel_idx].focal_mm;
+}
+
 void lens_cfg_boot(void)
 {
 	uint32_t idx = LENS_DEFAULT_IDX;

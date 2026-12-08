@@ -191,7 +191,12 @@ static void close_window(void)
 		s_best = cand;
 		s_best_score = (uint16_t)score;
 	}
-	s_idle = 0;
+	/* s_idle is deliberately NOT reset here: a scored window is not
+	 * evidence of a deliberate sweep.  While a forgotten sweep is being
+	 * shot with, every window close would restart the lens otherwise,
+	 * and the reset would make the sweep immortal -- measured as the
+	 * AFS black screen (a resumed 75 mm sweep restarting the lens
+	 * session every WINDOW_MS). */
 	if (!advance()) {
 		finish();
 		s_rep_status = 0u;
@@ -215,6 +220,19 @@ void lens_cal_boot(void)
 		return;
 	}
 	unpack(v1, v2);
+	{
+		uint16_t v;
+
+		/* a winner already journaled for this focal: the resumed
+		 * sweep has nothing left to find, and its window-close
+		 * lens restarts would hijack ordinary shooting (measured:
+		 * the AFS black screen).  Retire it. */
+		if (cfg_cal_get(s_focal, &v)) {
+			cfg_clear(CFG_TYPE_CAL);
+			sweep = 0;
+			return;
+		}
+	}
 	sweep = 1;
 	lens_cal_restart = 0;
 	if (s_idx >= STAGE1_N) {

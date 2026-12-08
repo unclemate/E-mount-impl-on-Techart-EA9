@@ -423,18 +423,21 @@ uint16_t em_defocus_scale(void);
  * pl[44], pl[46], pl[51] take the maximum's descriptor instead of 0x18, and
  * pl[52] is the minimum instead of the stock's f/90.  The test enumerates
  * exactly those four and checks every other byte against a stock literal. */
-#define EM_APERTURE_MAX  0x10AAu        /* f/1.2 -- 0x05 pl[44], pl[51]; 0x08 pl[0..1]; the hw-version switch */
+#define EM_APERTURE_MAX  0x1000u        /* f/1.0 -- 0x05 pl[44], pl[51]; 0x08 pl[0..1].  The dial's
+                                         * top stop: wide open, the body sends no iris command, and
+                                         * AF-S/AF-A never dim -- the shoot-here setting for users */
 #define EM_APERTURE_MIN  0x1A00u        /* f/32 -- 0x05 pl[52]; 0x08 pl[2..3]; stays even though the
                                          * 27-preset table ends at f/28: the descriptor range is what
                                          * lets the dial reach f/32 at all, and f/32 is the exit-pupil
                                          * calibration entry code (src/lens_cal.h), not a preset */
 #define EM_CAL_AV        0x1A00u        /* == EM_APERTURE_MIN; named for the lens_cal.c match */
-#define EM_HW_SWITCH_AV  0x10AAu        /* == EM_APERTURE_MAX; named for the lens_cfg.c match */
+#define EM_HW_SWITCH_AV  0x10AAu        /* f/1.2, inside the range now: the one-shot hw-version
+                                         * switch gesture (lens_cfg.c) */
 
 /* An aperture value (256 x AV + 4096) as message 0x05's descriptor byte: 1/8
  * stop, 0x08 = f/1.0, rounded to nearest. */
 #define EM_AV_DESC(av) ((uint8_t)(((av) - 4096u + 16u) / 32u + 8u))
-#define EM_APERTURE_NOW  0x10AAu        /* f/1.2 -- the templates' 0x05 pl[0..3], 0x1B */
+#define EM_APERTURE_NOW  0x1000u        /* f/1.0 == EM_APERTURE_NOW wide open -- 0x05 pl[0..3], 0x1B */
 
 /* The aperture the body last commanded on message 0x1B, and how many of those
  * frames have arrived (em_focus_n).  Recorded rather than obeyed: this device
@@ -442,11 +445,12 @@ uint16_t em_defocus_scale(void);
  * whether a body ever asks for a different one. */
 extern volatile uint16_t em_aperture_req;
 
-/* The aperture reported as current: EM_APERTURE_MAX, then whatever 0x1B last
- * asked for, and it stays -- there is no reset back to wide open, the dial
- * being the selection channel now.  em_restart_due: that 0x0A found a new
- * lens entry chosen or the f/1.2 hardware switch armed; the main loop
- * restarts the lens (main.c, lens_restart). */
+/* The aperture reported as current: EM_APERTURE_NOW, frozen -- the 0x1B
+ * command is echoed in its reply only, and 0x05 never moves (stock's dynamic
+ * behaviour; moving it reads to the body as an iris worth verifying, the AFS
+ * black screen).  em_restart_due: that 0x0A found a new lens entry chosen or
+ * the f/1.2 hardware switch armed; the main loop restarts the lens
+ * (main.c, lens_restart). */
 extern uint16_t em_aperture_now;
 extern volatile uint8_t em_restart_due;
 

@@ -16,6 +16,9 @@ static uint8_t          g_boot_idx;     /* the entry booted with */
 static volatile uint8_t g_sel_idx;      /* the entry last chosen */
 static uint8_t          g_hw_version = 2;
 static uint8_t          g_hw_seen;      /* the last 0x1B was the switch code */
+static uint8_t          g_hw_used;      /* the switch already fired this boot: further shots
+                                         * at f/1.2 do nothing until the next power-on, so a
+                                         * stray dial touch cannot flip the hardware version */
 volatile uint8_t        lens_changed;
 volatile uint8_t        lens_hw_toggle;
 
@@ -43,6 +46,7 @@ void lens_cfg_boot(void)
 	 * with the version because the flip restarts the adapter (XDETECT
 	 * up, body cuts power) -- a RAM-only latch would die there, and
 	 * every shot at f/1.2 would toggle once more. */
+	g_hw_used = 0;                       /* every power-on re-arms the switch */
 	if (cfg_read(CFG_TYPE_HW, &hw) && ((hw & 0xFFu) == 1u
 	                                   || (hw & 0xFFu) == 2u)) {
 		g_hw_version = (uint8_t)(hw & 0xFFu);
@@ -64,10 +68,13 @@ void lens_cfg_request(uint16_t av)
 {
 	uint8_t i;
 
-	/* THE HARDWARE SWITCH, f/1.2.  One shot toggles v1 <-> v2; the seen
-	 * latch makes holding the dial toggle once, not once per frame. */
+	/* THE HARDWARE SWITCH, f/1.2.  The boot's first shot at f/1.2 toggles
+	 * v1 <-> v2; the seen latch makes holding the dial arm once, not
+	 * once per frame, and g_hw_used keeps every later shot this boot
+	 * from doing anything -- to switch again, power off and on, then
+	 * dial f/1.2 and shoot. */
 	if (av == EM_HW_SWITCH_AV) {
-		if (!g_hw_seen) {
+		if (!g_hw_seen && !g_hw_used) {
 			g_hw_seen      = 1;
 			lens_hw_toggle = 1;
 		}
@@ -92,6 +99,7 @@ void lens_cfg_commit(void)
 	if (lens_hw_toggle) {
 		g_hw_version = (uint8_t)(g_hw_version == 1u ? 2u : 1u);
 		g_hw_seen    = 1;
+		g_hw_used    = 1;
 		cfg_write(CFG_TYPE_HW, (uint32_t)g_hw_version | 0x100u);
 		lens_hw_toggle = 0;
 	}

@@ -117,23 +117,30 @@ def auto_xpd(focal):
 # from f/1.4 to f/28.  The rule the user follows: set the camera's aperture
 # to focal / 10, on the nearest third stop.  f/32 (0x1A00) is not a preset:
 # it is the exit-pupil calibration entry gesture (src/lens_cal.h).
-LENS_FOCALS = (14, 16, 18, 20, 22, 25, 28, 32, 35, 40, 45, 50, 56, 63, 75, 80,
-               90, 100, 110, 130, 140, 160, 180, 200, 220, 250, 280)
+LENS_FOCALS = (14, 15, 18, 21, 24, 25, 28, 32, 35, 40, 45, 50, 56, 60, 75, 80,
+               90, 100, 110, 135, 140, 160, 180, 200, 220, 250, 280)
+
+# Focals whose dial stop is NOT the nearest third stop of focal / 10: the
+# dial only offers the standard third-stop series, and these common M
+# focal lengths claim a stop whose x10 neighbour does not exist as a lens.
+# Values are the dial's f-number (f/7.1 serves the 75 mm, and so on).
+STOP_OVERRIDE = {15: 1.6, 21: 2.0, 24: 2.2, 60: 6.3, 75: 7.1, 135: 13.0}
 
 # Hardware-calibrated type 0 values, overriding auto_xpd for these focals.
 TYPE0_OVERRIDE = {35: 650}
 
 
-def select_av(focal):
-    """The camera's dial code (u16, 256 x AV + 4096) for a preset focal: the
-    third stop nearest focal / 10.  Third stops sit at AV = n/3, so
-    av = 4096 + (256*n)/3 truncated, with n = round(6*log2(F)).  This
-    reproduces every code a body was logged sending (f/2.8 = 0x1300 through
-    f/6.3 = 0x1555, the old AP_SEL), and f/2.5 = 0x12AA falls out of the
-    truncation -- the rounding variant would give 0x12AB, which no body
-    sends.  Below f/2.5 no body has been logged; those codes are the same
-    series continued, confirmed only on hardware (spec: Review Focus 1)."""
-    n = round(6 * math.log2(focal))
+def select_av(dial_f):
+    """The camera's dial code (u16, 256 x AV + 4096) for a dial f-number (the
+    third stop a preset is bound to: focal / 10, or STOP_OVERRIDE's stop).
+    Third stops sit at AV = n/3, so av = 4096 + (256*n)/3 truncated, with
+    n = round(6*log2(F)).  This reproduces every code a body was logged
+    sending (f/2.8 = 0x1300 through f/6.3 = 0x1555, the old AP_SEL), and
+    f/2.5 = 0x12AA falls out of the truncation -- the rounding variant would
+    give 0x12AB, which no body sends.  Below f/2.5 no body has been logged;
+    those codes are the same series continued, confirmed only on hardware
+    (spec: Review Focus 1)."""
+    n = round(6 * math.log2(dial_f))
     return 4096 + (256 * n) // 3
 
 
@@ -232,10 +239,13 @@ def write_table(prefix, fnum):
          '#include "lens_table.h"', '',
          'const struct lens_entry lens_table[LENS_TABLE_N] = {']
     for fl in LENS_FOCALS:
-        av = select_av(fl / 10)
-        # The rule must hold or the dial picks a neighbour: fail generation.
+        dial = STOP_OVERRIDE.get(fl, fl / 10)
+        av = select_av(dial)
+        # The code must equal this focal's assigned dial stop (the nearest
+        # third stop of focal / 10, or STOP_OVERRIDE): fail generation on a
+        # mismatch, or the dial would pick a neighbour.
         f_code = 2 ** ((av - 4096) / 512)
-        assert abs(math.log2(f_code / (fl / 10))) <= 1 / 6, (fl, hex(av))
+        assert abs(math.log2(f_code / dial)) <= 1 / 6, (fl, hex(av))
         assert av not in seen_av, (fl, hex(av), seen_av)
         seen_av.add(av)
         f = build(fl, auto_xpd(fl), lc3_for(fnum))
@@ -282,12 +292,13 @@ def selftest():
                   (3.5, 0x13AA), (4.0, 0x1400), (4.5, 0x1455), (5.0, 0x14AA),
                   (5.6, 0x1500), (6.3, 0x1555), (32.0, 0x1A00)):
         assert select_av(f) == av, (f, hex(select_av(f)))
-    avs = [select_av(f / 10) for f in LENS_FOCALS]
+    avs = [select_av(STOP_OVERRIDE.get(f, f / 10)) for f in LENS_FOCALS]
     assert all(a < b for a, b in zip(avs, avs[1:])), 'codes not increasing'
-    # The rule the user follows: the code is the third stop nearest focal/10.
+    # The rule the user follows: the code is the focal's assigned stop.
     for f, a in zip(LENS_FOCALS, avs):
+        stop = STOP_OVERRIDE.get(f, f / 10)
         f_code = 2 ** ((a - 4096) / 512)
-        assert abs(math.log2(f_code / (f / 10))) <= 1 / 6, (f, hex(a))
+        assert abs(math.log2(f_code / stop)) <= 1 / 6, (f, hex(a))
     # the calibrated 35 mm preset: its rows are the sweep's winner
     f35 = build(35, auto_xpd(35))
     i = f35.find(struct.pack('<12H', *((717,) * 6 + (650,) * 6)))

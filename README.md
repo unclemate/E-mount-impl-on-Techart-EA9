@@ -401,10 +401,10 @@ you know what to look for.
 | What | Constant | Ships as |
 | --- | --- | --- |
 | **Boot focal length** | `LENS_DEFAULT_IDX` | `11` = the 50 mm preset of `lens_table[]` |
-| **Aperture, maximum** | `EM_APERTURE_MAX` | `0x10AA` = f/1.2, the hardware-version switch |
+| **Aperture, maximum** | `EM_APERTURE_MAX` | `0x1000` = f/1.0 — the dial's top stop: wide open, no body iris command |
 | **Aperture, minimum** | `EM_APERTURE_MIN` | `0x1A00` = f/32 — the calibration entry (`EM_CAL_AV`) |
 | **Calibration sweep, stage 1** | `lens_cal.c stage1[]` | `650 500 900 1200 1600 300 2200` counts (~ exit pupil 40/31/56/75/100/19/137 mm) |
-| **Aperture, current** | `EM_APERTURE_NOW` | `0x10AA` = f/1.2 |
+| **Aperture, current** | `EM_APERTURE_NOW` | `0x1000` = f/1.0 |
 | **Optical data, slot A** | `EM_SLOT_A` | `00 00 00 00 00 00` (none) |
 | **Optical data, slot B type 0** | `EM_SLOT_B_TYPE0` | `24 e1 f6 f6 f6 f5` |
 
@@ -416,9 +416,15 @@ length and the exit pupil `auto_xpd()` picks. To carry your own set, edit
 `LENS_FOCALS` (or the exit pupils) in the generator, regenerate, rebuild.
 
 > **The aperture dial is a selector, not an exposure control.** Every stop
-> from f/1.4 to f/28 picks a lens entry; only f/1.2 and f/32 do not — f/1.2
-> switches the hardware version (below), f/32 starts the exit-pupil
-> calibration. The lens's own ring sets the real aperture.
+> from f/1.4 to f/28 picks a lens entry; only f/1.0, f/1.2 and f/32 do not —
+> f/1.0 is "wide open" (see the AF-S guidance below), f/1.2 switches the
+> hardware version (below), f/32 starts the exit-pupil calibration. The
+> lens's own ring sets the real aperture.
+
+**Shooting in AF-S / AF-A:** set the dial to **f/1.0** before you shoot.
+f/1.0 is the declared maximum aperture, so the body never commands an iris
+move there and the viewfinder never dims during the AF-S lock. Booting with
+the dial at f/1.0 keeps the last-selected focal length — just shoot.
 
 **The exit-pupil calibration** teaches the body's phase-detect AF the
 lens's optical geometry: the optical file's type 0 rows (exit-pupil
@@ -442,14 +448,55 @@ itself to the best score so far. With a debug image,
 `python3 tools/cal_report.py dumps/<dump>.bin` prints each window's
 score. The calibration mode is opt-in: normal boots never sweep.
 
-**Switching lenses:** dial focal ÷ 10, nearest third stop — f/2.8 for a
-28 mm, f/5.0 for a 50 mm — and take one shot; the adapter re-attaches as
-that lens. Upgrading from a 2.3–2.5 build forgets the saved lens selection
-once (the saved row meant a different table).
+**Switching lenses:** dial the stop listed for the focal length and take
+one shot; the adapter re-attaches as that lens. Upgrading from a 2.3–2.5
+build forgets the saved lens selection once (the saved row meant a
+different table).
+
+The dial-to-focal map, in full (f/1.6 → 15, f/2.0 → 21, f/2.2 → 24,
+f/6.3 → 60, f/7.1 → 75 and f/13 → 135 are overrides -- the dial only
+offers the standard third-stop series, and these focal lengths claim the
+stop whose x10 neighbour is no real lens):
+
+| Dial | Serves |
+| --- | --- |
+| f/1.0 | wide open -- the AF-S/AF-A shooting stop, keeps the last focal |
+| f/1.2 | the hardware-version switch (once per power-on) |
+| f/1.4 | 14 mm |
+| f/1.6 | 15 mm |
+| f/1.8 | 18 mm |
+| f/2.0 | 21 mm |
+| f/2.2 | 24 mm |
+| f/2.5 | 25 mm |
+| f/2.8 | 28 mm |
+| f/3.2 | 32 mm |
+| f/3.5 | 35 mm |
+| f/4.0 | 40 mm |
+| f/4.5 | 45 mm |
+| f/5.0 | 50 mm |
+| f/5.6 | 56 mm |
+| f/6.3 | 60 mm |
+| f/7.1 | 75 mm |
+| f/8.0 | 80 mm |
+| f/9.0 | 90 mm |
+| f/10 | 100 mm |
+| f/11 | 110 mm |
+| f/13 | 135 mm |
+| f/14 | 140 mm |
+| f/16 | 160 mm |
+| f/18 | 180 mm |
+| f/20 | 200 mm |
+| f/22 | 220 mm |
+| f/25 | 250 mm |
+| f/29 | 280 mm |
+| f/32 | the exit-pupil calibration entry |
 
 **The hardware-version switch:** dial f/1.2 and take one shot — the adapter
 re-attaches running the other XDETECT power-off behaviour (v1 ↔ v2, saved in
-flash; it ships as v2). Leaving f/1.2 and returning re-arms the switch.
+flash; it ships as v2). The switch fires once per power-on: further shots at
+f/1.2 do nothing until the adapter is powered off and on again, so a stray
+dial touch cannot flip the hardware version. To switch again: power off,
+power on, dial f/1.2, take one shot.
 
 **Focal length** is millimetres × 10, and it goes into every field that carries
 one. It is the number the camera displays *and* the one written to the
@@ -459,7 +506,7 @@ photograph's EXIF.
 `AV = 2·log₂(F)`. A Leica M lens has an aperture ring the adapter cannot read
 and cannot move, so the honest report is one fixed aperture with no range for
 the body to drive — the range exists so the dial reaches every selection code
-(above), and its ends are the maximum (f/1.2) and the minimum (f/32).
+(above), and its ends are the maximum (f/1.0) and the minimum (f/32).
 
 **The optical rows** are written as six comma-separated bytes, without
 braces. They describe the lens's pupil geometry — slot A is where

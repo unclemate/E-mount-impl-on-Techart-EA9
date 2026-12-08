@@ -585,7 +585,7 @@ int main(void)
 
 	/* --- the status frames are never sent as stored ------------------- */
 	{
-		const uint8_t MAXD = 0x0D, MIND = 0x58;   /* EM_APERTURE_MAX f/1.2, MIN f/32 */
+		const uint8_t MAXD = 0x08, MIND = 0x58;   /* EM_APERTURE_MAX f/1.0, MIN f/32 */
 		const struct { const uint8_t *f; uint16_t off; uint8_t want; } PATCH[] = {
 			{ em_msg_06, 0x20, 0x6C },
 			{ em_msg_06, 0x21, 0x02 }, { em_msg_06, 0x22, 0x00 },
@@ -994,9 +994,12 @@ int main(void)
 		}
 		aperture_cmd(0x7B, 4800);          /* restore: 0x1B has been seen */
 
-		/* The aperture 0x1B asked for, now current: message 0x05's
-		 * pair.  Message 0x28's pl[9..10] is an aperture offset, not
-		 * this aperture, and stays zero. */
+		/* STOCK'S DYNAMIC BEHAVIOUR: the reply echoes, but message
+		 * 0x05's aperture stays frozen at EM_APERTURE_NOW -- an
+		 * aperture that moves (by jump or walk) reads to the body
+		 * as an iris worth verifying, the AFS black screen.
+		 * Message 0x28's pl[9..10] is an aperture offset, not this
+		 * aperture, and stays zero. */
 		{
 			uint16_t a = em_msg_05[6]
 			             | ((uint16_t)em_msg_05[7] << 8);
@@ -1005,23 +1008,23 @@ int main(void)
 			uint16_t got = em_msg_28[0x0F]
 			               | ((uint16_t)em_msg_28[0x10] << 8);
 
-			if (a != 4800 || b != 4800) {
-				fail("message 0x05 aperture %u/%u, expected 4800",
-				     a, b);
+			if (a != 0x1000u || b != 0x1000u) {
+				fail("message 0x05 aperture %u/%u, expected the "
+				     "frozen f/1.0 (4096)", a, b);
 			}
 			if (got != 0) {
 				fail("0x28 pl[9..10] is %u, expected 0", got);
 			}
 		}
 
-		/* The descriptor block: f/1.2 wide open, f/32 the minimum
+		/* The descriptor block: f/1.0 wide open, f/32 the minimum
 		 * (emount.h -- the dial's whole range is the selection
 		 * channel), and never all zero -- a build that zeroed it was
 		 * shown as F1.0 by an a9 II and refused autofocus (EA9.md §8). */
 		{
 			static const struct { uint8_t off, want; } D[] = {
-				{ 0x32, 0x0D }, { 0x34, 0x0D }, { 0x36, 0xA0 },
-				{ 0x39, 0x0D }, { 0x3A, 0x58 }, { 0x41, 0x01 },
+				{ 0x32, 0x08 }, { 0x34, 0x00 }, { 0x36, 0xA0 },
+				{ 0x39, 0x08 }, { 0x3A, 0x58 }, { 0x41, 0x01 },
 			};
 			unsigned k;
 
@@ -1035,8 +1038,8 @@ int main(void)
 			}
 		}
 
-		/* THE REPLY REPORTS THE REQUESTED APERTURE AS REACHED, and
-		 * message 0x05 agrees with it. */
+		/* THE REPLY ECHOES THE REQUESTED APERTURE, and message 0x05
+		 * stays frozen at f/1.0 (stock's dynamic behaviour). */
 		idx = aperture_cmd(0x73, 4864);          /* f/2.83 */
 		if (idx >= 0) {
 			const uint8_t *g = sent[idx];
@@ -1053,9 +1056,10 @@ int main(void)
 			uint16_t m5 = em_msg_05[6]
 			              | ((uint16_t)em_msg_05[7] << 8);
 
-			if (m5 != 4864) {
-				fail("message 0x05 says %u while 0x1B says 4864",
-				     m5);
+			/* frozen: 0x05 stays at f/1.0 whatever 0x1B asks */
+			if (m5 != 0x1000u) {
+				fail("message 0x05 says %u, expected the "
+				     "frozen f/1.0 (4096)", m5);
 			}
 		}
 		if (em_aperture_req != 4864) {
@@ -3514,13 +3518,13 @@ int main(void)
 		 * as literals so a generator regression cannot test itself.
 		 * f/32 (0x1A00) is the calibration code, not a lens. */
 		static const struct { uint16_t av, mm; } PRESET[] = {
-			{ 0x1100, 14 }, { 0x1155, 16 }, { 0x11AA, 18 },
-			{ 0x1200, 20 }, { 0x1255, 22 }, { 0x12AA, 25 },
+			{ 0x1100, 14 }, { 0x1155, 15 }, { 0x11AA, 18 },
+			{ 0x1200, 21 }, { 0x1255, 24 }, { 0x12AA, 25 },
 			{ 0x1300, 28 }, { 0x1355, 32 }, { 0x13AA, 35 },
 			{ 0x1400, 40 }, { 0x1455, 45 }, { 0x14AA, 50 },
-			{ 0x1500, 56 }, { 0x1555, 63 }, { 0x15AA, 75 }, { 0x1600, 80 },
+			{ 0x1500, 56 }, { 0x1555, 60 }, { 0x15AA, 75 }, { 0x1600, 80 },
 			{ 0x1655, 90 }, { 0x16AA, 100 },
-			{ 0x1700, 110 }, { 0x1755, 130 }, { 0x17AA, 140 },
+			{ 0x1700, 110 }, { 0x1755, 135 }, { 0x17AA, 140 },
 			{ 0x1800, 160 }, { 0x1855, 180 }, { 0x18AA, 200 },
 			{ 0x1900, 220 }, { 0x1955, 250 }, { 0x19AA, 280 },
 		};
@@ -3618,9 +3622,10 @@ int main(void)
 			}
 		}
 
-		/* THE f/1.2 SWITCH.  One armed request + commit flips v2 ->
-		 * v1 and persists; a second request without the dial leaving
-		 * f/1.2 must not flip again; leaving and returning does. */
+		/* THE f/1.2 SWITCH.  The boot's first armed request + commit
+		 * flips v2 -> v1 and persists.  Holding the dial, or leaving
+		 * and returning, does nothing for the rest of this boot;
+		 * power cycling re-arms the switch. */
 		host_cfg_reset();
 		lens_cfg_boot();
 		lens_cfg_request(EM_HW_SWITCH_AV);
@@ -3638,14 +3643,22 @@ int main(void)
 		lens_cfg_request(0x1300);
 		lens_cfg_request(EM_HW_SWITCH_AV);
 		lens_cfg_commit();
-		if (lens_cfg_hw_version() != 2u) {
-			fail("second f/1.2 visit left hardware version %u, "
-			     "expected 2", lens_cfg_hw_version());
+		if (lens_cfg_hw_version() != 1u) {
+			fail("a later f/1.2 visit flipped to %u, expected "
+			     "no action this boot (version 1)",
+			     lens_cfg_hw_version());
 		}
-		lens_cfg_boot();
-		if (lens_cfg_hw_version() != 2u) {
+		lens_cfg_boot();                     /* the power cycle re-arms */
+		if (lens_cfg_hw_version() != 1u) {
 			fail("saved hardware version did not survive boot: %u",
 			     lens_cfg_hw_version());
+		}
+		lens_cfg_request(0x1300);            /* the dial leaves f/1.2 ... */
+		lens_cfg_request(EM_HW_SWITCH_AV);   /* ... and returns */
+		lens_cfg_commit();
+		if (lens_cfg_hw_version() != 2u) {
+			fail("the re-armed f/1.2 switch did not flip (version "
+			     "%u)", lens_cfg_hw_version());
 		}
 		if (em_focal_mm10 != 280u) {
 			fail("the switch boot disturbed the lens choice: "

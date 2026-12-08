@@ -277,6 +277,7 @@ volatile uint8_t  em_status05_len = EA9_LEN_05;
 volatile uint8_t  em_m08_len;
 volatile uint16_t em_m08_n;
 static void put_aperture_now(void);
+static void put16(uint8_t *f, uint16_t off, uint16_t v);
 
 /* The pending instruction, and the query queue.  Both are written from the
  * chip-select interrupt and read from the main loop. */
@@ -1241,13 +1242,13 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		 * which is the only reason the channel matters here. */
 		em_aperture_req = (uint16_t)rx[6] | ((uint16_t)rx[7] << 8);
 
-		/* ACCEPTED, AND AT REST AT ONCE: the reply and every frame
-		 * after it report the requested aperture -- the A7 IV takes
-		 * the reply's pl[0..1] as the current aperture, and the next
-		 * 0x05 would otherwise contradict it.  pl[4] = 0, pl[9] bit 0
-		 * set, from the template. */
-		em_aperture_now = em_aperture_req;
-		put_aperture_now();
+		/* STOCK'S DYNAMIC BEHAVIOUR: the reply echoes the request,
+		 * and 0x05's aperture never leaves its constant -- no walk,
+		 * no jump, pl[4] stays 0.  Moving 0x05 toward the command
+		 * (instantly or over a countdown) reads to the body as an
+		 * iris worth verifying, which is the AFS black screen. */
+		put16(em_msg_1B, EM05_AP_NOW_A,     em_aperture_req);
+		put16(em_msg_1B, EM05_AP_NOW_A + 2, em_aperture_req);
 		g_cal_seen = (em_aperture_req == EM_CAL_AV);
 		lens_cfg_request(em_aperture_req);
 		g_m1b_open = 1;

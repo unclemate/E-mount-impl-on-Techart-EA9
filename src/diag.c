@@ -1,4 +1,6 @@
 #include "board.h"
+#include "abs_encoder.h"
+#include "delay.h"
 #include "diag.h"
 #include "nvm.h"
 
@@ -16,6 +18,26 @@ uint32_t diag_src_id(void)
 uint32_t diag_page_capacity(void)
 {
 	return DIAG_PAGES;
+}
+
+/* See diag.h.  The motor is already braked by the servo when this runs, so
+ * what moves here is the mechanism relaxing against the brake, not the drive. */
+uint32_t diag_relax_sample(int32_t end)
+{
+	uint32_t t0 = millis();
+	int32_t  lo = 0, hi = 0;
+
+	while ((uint32_t)(millis() - t0) < DIAG_RELAX_SAMPLE_MS) {
+		int32_t d = (int16_t)(abs_encoder_track() - end);
+
+		if (d < lo) {
+			lo = d;
+		}
+		if (d > hi) {
+			hi = d;
+		}
+	}
+	return ((uint32_t)(uint16_t)lo << 16) | (uint16_t)hi;
 }
 
 /* Write one word into an erased page without disturbing the rest of it.

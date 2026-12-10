@@ -407,6 +407,7 @@ you know what to look for.
 | **Aperture, current** | `EM_APERTURE_NOW` | `0x1000` = f/1.0 |
 | **Optical data, slot A** | `EM_SLOT_A` | `00 00 00 00 00 00` (none) |
 | **Optical data, slot B type 0** | `EM_SLOT_B_TYPE0` | `24 e1 f6 f6 f6 f5` |
+| **One-shot AF gain, per focal** | `EM_DEFOCUS_SCALE_TABLE` | `{ 35, 10 }, { 75, 17 }` — defocus scale per focal; back focus = raise, front focus = lower |
 
 **The lens presets are generated data, not constants to edit** —
 `tools/gen_optical.py --table --write src/lens_table` writes

@@ -13,7 +13,8 @@
  *   ea9flash.py --dump 0x1c000:0x1000   (the whole 16-row region, incl. CAL/CALR)
  *
  * Rows: 0 unused (an old HOME), 1 LENS, 2 HOME, 3 HW, 4 CAL (the exit-pupil
- * sweep in flight), 5 CALR (the per-focal results journal).
+ * sweep in flight), 5 CALR (the per-focal results journal), 6..14 the host's
+ * NAM2 name table, 15 the host's DFS2 defocus-scale table.
  */
 #ifndef CFG_H
 #define CFG_H
@@ -53,6 +54,14 @@
  * so no firmware write can ever collide with a host-written name table. */
 #define CFG_TYPE_NAME   CFG_FOURCC('N', 'A', 'M', '2')
 
+/* Per-focal one-shot defocus scales, written and read by the ea9up host
+ * tool, mirroring the NAM2 table: row 15, `[DFS2, entry...]` with 27
+ * entries of two words -- the focal as u32, then the scale as u32; a
+ * scale of 0 (or an absent entry, or the row blank) reads as "use the
+ * compiled-in EM_DEFOCUS_SCALE_TABLE".  cfg_slot refuses the type, so no
+ * firmware write can clobber it (see core/src/cfg.rs, the format's home). */
+#define CFG_TYPE_SCALE  CFG_FOURCC('D', 'F', 'S', '2')
+
 /* 1 and *value set if a valid record exists, else 0. */
 int  cfg_read(uint32_t type, uint32_t *value);
 
@@ -81,6 +90,12 @@ int  cfg_cal_get(uint16_t focal, uint16_t *value);
  * `out` needs 64 bytes) and returns 1; 0 = no name for that focal.  The
  * table is host-written; the firmware only reads it. */
 int  cfg_name_get(uint16_t focal, char *out);
+
+/* The host's DFS2 scale table (CFG_TYPE_SCALE, row 15): the one-shot
+ * defocus scale recorded for `focal` and returns 1; 0 = none recorded
+ * (the caller falls back to its compiled-in table).  Host-written; the
+ * firmware only reads it. */
+int  cfg_scale_get(uint16_t focal, uint16_t *value);
 
 /* ---- the hardware port (nvm.c on the chip, shim.c on the host) ----
  *

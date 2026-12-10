@@ -598,7 +598,7 @@ int main(void)
 			{ em_msg_05, 0x39, MAXD },
 			{ em_msg_05, 0x3A, MIND },
 			/* The defocus scale, one constant. */
-			{ em_msg_06, 0x13, EM_DEFOCUS_SCALE },
+			{ em_msg_06, 0x13, EM_DEFOCUS_SCALE_FALLBACK },
 		};
 		unsigned k;
 
@@ -3002,6 +3002,45 @@ int main(void)
 		r6 = host_cfg_slot_mem(6);
 		if (r6[0] != CFG_TYPE_NAME) {
 			fail("cfg_write: erased the host's name row");
+		}
+	}
+
+	/* ---- the host's DFS2 scale table (cfg_scale_get) ----
+	 *
+	 * Row 15: [DFS2, {focal u32, scale u32} ...]; a scale of 0, a torn
+	 * entry, or a blank row all read as not recorded. */
+	{
+		uint32_t *r = host_cfg_slot_mem(15);
+		uint16_t v;
+
+		host_cfg_reset();
+		if (cfg_scale_get(35, &v)) {
+			fail("cfg_scale_get(35): a blank row read as set");
+		}
+
+		r[0] = CFG_TYPE_SCALE;
+		r[1] = 35u; r[2] = 21u;              /* 35 mm -> 21 */
+		r[3] = 50u; r[4] = 0xFFFFFFFFu;      /* torn: scale never */
+		r[5] = 85u; r[6] = 0u;               /* explicit 0 = not recorded */
+
+		if (!cfg_scale_get(35, &v) || v != 21) {
+			fail("cfg_scale_get(35): got %d / %u",
+			     cfg_scale_get(35, &v), v);
+		}
+		if (cfg_scale_get(50, &v)) {
+			fail("cfg_scale_get(50): the torn entry read as set");
+		}
+		if (cfg_scale_get(85, &v)) {
+			fail("cfg_scale_get(85): the explicit 0 read as set");
+		}
+		if (cfg_scale_get(28, &v)) {
+			fail("cfg_scale_get(28): an absent focal read as set");
+		}
+
+		/* the firmware's own cfg_write must not touch the scale row */
+		cfg_write(CFG_TYPE_HW, 2u);
+		if (host_cfg_slot_mem(15)[0] != CFG_TYPE_SCALE) {
+			fail("cfg_write: erased the host's scale row");
 		}
 	}
 

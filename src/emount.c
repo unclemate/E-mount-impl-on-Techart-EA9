@@ -39,6 +39,7 @@
  */
 #include "board.h"
 #include "clock.h"
+#include "cfg.h"
 #include "delay.h"
 #include "emount.h"
 #include "diag.h"
@@ -87,6 +88,75 @@
  * payload[7..8] and payload[9..10] = frame offsets 0x0D and 0x0F. */
 #define EM06_LIMIT_LO     0x0D
 #define EM06_LIMIT_HI     0x0F
+
+/* Message 0x06 payload[13..14] = frame offsets 0x13/0x14: the defocus scale,
+ * written per send (see em_defocus_scale_dynamic). */
+#define EM06_DEFOCUS      0x13
+
+/* THE TWO SCALES.  The defocus scale is the gain of the body's open-loop
+ * defocus -> position correction.  Too small and one-shot AF lands short
+ * (that was scale 10: consistent back focus); too large and continuous AF,
+ * which re-corrects every frame, twitches around the target.  The body's
+ * own state byte would be the right thing to gate on, but autofocus.md
+ * leaves its per-state meaning UNKNOWN, so gate on what we can measure:
+ * the instruction RATE.  Continuous AF arrives as an unbroken stream,
+ * eight or more focus instructions a second; a one-shot burst -- Scan
+ * approach, Drive, the final Move -- is three to six and then goes quiet.
+ * Tracking therefore gets the gentler gain that continuous AF had all
+ * along, and the one-shot path keeps the calibrated one. */
+#define EM_SCALE_TRACKING  10u
+#define EM_SCALE_WIN_MS    1000u
+#define EM_SCALE_WIN_N     8u
+
+/* The one-shot scale, per focal length, from the user-tuned table in
+ * emount.h (EM_DEFOCUS_SCALE_TABLE).  The table is ascending by focal; an
+ * entry covers every preset focal from it up to the next one. */
+static const uint16_t em_scale_tbl[EM_DEFOCUS_SCALE_N][2] = {
+	EM_DEFOCUS_SCALE_TABLE
+};
+
+static uint16_t em_scale_one_shot(void)
+{
+	uint16_t mm = em_focal_mm10 / 10u;
+	unsigned k, pick = 0;
+
+	/* A host-written scale for this focal (the ea9up DFS2 table) is
+	 * what the user calibrated -- it wins over the compiled-in table. */
+	{
+		uint16_t host;
+
+		if (cfg_scale_get(mm, &host)) {
+			return host;
+		}
+	}
+	if (mm < em_scale_tbl[0][0]) {
+		return EM_DEFOCUS_SCALE_FALLBACK;
+	}
+	for (k = 1; k < EM_DEFOCUS_SCALE_N; k++) {
+		if (em_scale_tbl[k][0] <= mm) {
+			pick = k;
+		}
+	}
+	return em_scale_tbl[pick][1];
+}
+
+static uint32_t g_scale_times[EM_SCALE_WIN_N];
+static uint8_t  g_scale_tn;
+
+static uint16_t em_defocus_scale_dynamic(void)
+{
+	uint8_t  k, recent = 0;
+	uint32_t now = millis();
+
+	for (k = 0; k < EM_SCALE_WIN_N; k++) {
+		uint32_t t = g_scale_times[k];
+
+		if (t != 0u && (uint32_t)(now - t) < EM_SCALE_WIN_MS) {
+			recent++;
+		}
+	}
+	return recent >= EM_SCALE_WIN_N ? EM_SCALE_TRACKING : em_scale_one_shot();
+}
 
 /* Message 0x06's event appendix -- frame offsets 0x2D and 0x2E, which are
  * payload[39] and payload[40] in the 50-byte form and the CHECKSUM in the
@@ -947,6 +1017,10 @@ static void count16(volatile uint16_t *n)
  * that has not started (autofocus.md 3.1 rule 4). */
 static void focus_cmd_set(const struct em_focus_cmd *c)
 {
+	g_scale_times[g_scale_tn % EM_SCALE_WIN_N] = millis();
+	/* wraps naturally at 256 -- the ring index is taken modulo the
+	 * window, so a saturating counter here would freeze on slot 7 */
+	g_scale_tn++;
 	g_cmd = *c;
 	em_focus_pending = 1;
 }
@@ -1623,6 +1697,19 @@ static uint8_t  g_pos_set;        /* a position has been reported */
 #define SUB_N 8
 static uint16_t g_sub[SUB_N + 1];   /* L[8] in [0] once latched, L[1..8] */
 static uint8_t  g_sub_valid;      /* g_sub[0] holds a real latch */
+/* The POS_A the last status frame carried while the motor ran, and whether
+ * it did -- the forecast's score is kept against it (latch_frame). */
+static uint16_t g_posA_sent;
+static uint8_t  g_posA_valid;
+static int32_t  g_fe_min, g_fe_max;
+static uint16_t g_fe_n;
+
+void em_fcst_err_get(int16_t *lo, int16_t *hi, uint16_t *n)
+{
+	*lo = (int16_t)g_fe_min;
+	*hi = (int16_t)g_fe_max;
+	*n  = g_fe_n;
+}
 static uint32_t g_sub_vd;         /* em_vd_edges at that latch */
 static int16_t  g_frame_disp;     /* L[0] minus the previous L[0], per frame */
 static int32_t  g_v0_q8;          /* speed at the latch, units/ms x 256 */
@@ -1819,6 +1906,26 @@ static void latch_frame(void)
 
 		g_v0_q8 = v > 0 ? v + up : v < 0 ? v - up : 0;
 	}
+	/* The forecast's own score.  The body files the POS_A one frame sent
+	 * under the NEXT frame's image, so what it believes about where the
+	 * focus stood when each exposure was taken is the last running POS_A
+	 * against the position latched at the following sync.  While the
+	 * forecast is honest that difference hovers about zero; if it
+	 * systematically leads or lags, every scan-based AF decision inherits
+	 * the bias.  Session-wide; read by trail_fhist into the FHIS page. */
+	if (g_posA_valid && g_sub_valid) {
+		int32_t fe = (int32_t)g_posA_sent - L[SUB_N];
+
+		if (g_fe_n == 0 || fe < g_fe_min) {
+			g_fe_min = fe;
+		}
+		if (g_fe_n == 0 || fe > g_fe_max) {
+			g_fe_max = fe;
+		}
+		if (g_fe_n < 0xFFFFu) {
+			g_fe_n++;
+		}
+	}
 	for (k = 1; k <= SUB_N; k++) {
 		g_sub[k] = (uint16_t)L[k];
 	}
@@ -1980,6 +2087,7 @@ static void status06_focus(void)
 	if (!g_pos_set) {
 		return;
 	}
+	put16(em_msg_06, EM06_DEFOCUS, em_defocus_scale_dynamic());
 	/* A frame sync with no reading after it yet: latch now, projecting the
 	 * last readings a little past the edge (ring_interp). */
 	if (g_sub_vd != em_vd_edges) {
@@ -1992,8 +2100,12 @@ static void status06_focus(void)
 		int32_t d    = m ? forecast06(left, m) : 0;
 
 		if (m) {
+			uint16_t pa;
 			g_pos_rest_held = 0;
-			put16(em_msg_06, EM06_POS_A, clamp_travel(at + d));
+			pa = clamp_travel(at + d);
+			put16(em_msg_06, EM06_POS_A, pa);
+			g_posA_sent  = pa;
+			g_posA_valid = 1;
 		} else {
 			/* At rest: the position on the first frame with no move
 			 * running, then held, so encoder jitter does not reach
@@ -2004,6 +2116,7 @@ static void status06_focus(void)
 				g_pos_rest_held = 1;
 			}
 			put16(em_msg_06, EM06_POS_A, g_pos_rest);
+			g_posA_valid = 0;
 		}
 	}
 

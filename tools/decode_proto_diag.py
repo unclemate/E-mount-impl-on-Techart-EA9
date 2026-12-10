@@ -444,6 +444,18 @@ def decode_trail(blob, label):
                          0x31: "A6000 -> native", 0x40: "focusing",
                          0x41: "focusing"}.get(mv, "*** UNSEEN BEFORE ***")
                 print(f"         0x04 mode byte {mv:#04x} x{mc:<5d} {known}")
+            # Format 6: w[14..15] carry the POS_A forecast score -- how far
+            # the running position forecast (pl[2..3]) sat from the position
+            # actually latched at the next frame sync, over the session.  The
+            # body files the forecast under the next frame's image, so a
+            # systematic nonzero here is a bias every scan-based AF decision
+            # inherits from us, in these counts, in this sign.
+            if w[1] >= 6:
+                s16 = lambda v: v - (1 << 16) if v & 0x8000 else v
+                lo, hi, n = s16(w[14] >> 16), s16(w[14] & 0xFFFF), w[15] & 0xFFFF
+                print(f"         POS_A forecast error over {n} frame(s): "
+                      f"{lo:+d}..{hi:+d} counts"
+                      + ("" if n else "  (no motor-running frames scored)"))
             continue
         if w[2] == FOCS:
             delta = w[4] - (1 << 32) if w[4] >> 31 else w[4]
@@ -481,6 +493,17 @@ def decode_trail(blob, label):
             # the mid-move retargeting machinery is therefore untouched by
             # this camera, and that is worth knowing before tuning any of it.
             print(f"         retargets {rt}")
+            # Format 6: w[13] is the post-move relaxation sample -- over the
+            # 150 ms after the servo braked and the completion event went
+            # out, the smallest and largest encoder drift from the servo's
+            # end, signed 16-bit halves.  This is the drift a shot taken on
+            # the completion event sees; a systematic negative value is the
+            # mechanism falling back toward the approach side.
+            if w[1] >= 6:
+                s13 = lambda v: v - (1 << 16) if v & 0x8000 else v
+                lo, hi = s13(w[13] >> 16), s13(w[13] & 0xFFFF)
+                print(f"         relax 150 ms: {lo:+d}..{hi:+d} counts "
+                      f"around the reported end")
             # w[6]'s low half-word was a second copy of em_t04_n until
             # format 3.  Reading it as a frame period on an older page would
             # print a plausible number built out of an unrelated counter, so

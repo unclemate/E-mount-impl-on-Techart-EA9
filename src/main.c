@@ -1686,7 +1686,12 @@ static uint8_t focus_run(int32_t want, uint16_t target_u,
 	w[10] = em_frames_rx;
 	w[11] = em_frames_tx;
 	w[12] = ((uint32_t)r.outcome << 16) | r.ms;
-	w[13] = (g_flash_boots << 16) | (g_boot & 0xFFFFu);
+	/* Format 6: the relaxation sample replaces the boot words -- those are
+	 * in the tally row already.  The 150 ms it takes is a debug-image-only
+	 * cost (release returns at once) and it elapses with the motor braked,
+	 * before the completion event goes out, so it measures exactly the
+	 * drift a shot taken on that event would see. */
+	w[13] = diag_relax_sample(r.end);
 	w[14] = ((uint32_t)em_focus_n << 16) | g_focus_moves;
 	w[15] = ((uint32_t)g_last_op << 24) | ((uint32_t)r.retargets << 16)
 	        | em_t04_n;

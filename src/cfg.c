@@ -201,3 +201,35 @@ int cfg_name_get(uint16_t focal, char *out)
 	}
 	return 0;
 }
+
+/* The host's scale table: row 15, [DFS2, {focal u32, scale u32} ...],
+ * latest entry for a focal winning -- the host rewrites the row, so in
+ * practice each focal appears once, but scanning to the end costs nothing
+ * and keeps a torn rewrite honest.  A scale of 0 reads as not recorded. */
+int cfg_scale_get(uint16_t focal, uint16_t *value)
+{
+	const volatile uint32_t *r = cfgp_row(15u);
+	unsigned w;
+	int found = 0;
+	uint16_t best = 0;
+
+	if (r[0] != CFG_TYPE_SCALE) {
+		return 0;
+	}
+	for (w = 1u; w + 2 <= CFG_ROW_WORDS; w += 2) {
+		if (r[w] == 0xFFFFFFFFu) {
+			break;
+		}
+		if (r[w + 1] == 0xFFFFFFFFu) {
+			continue;           /* torn: focal down, scale never */
+		}
+		if ((uint16_t)r[w] == focal && (uint16_t)r[w + 1] != 0u) {
+			best = (uint16_t)r[w + 1];
+			found = 1;
+		}
+	}
+	if (found) {
+		*value = best;
+	}
+	return found;
+}

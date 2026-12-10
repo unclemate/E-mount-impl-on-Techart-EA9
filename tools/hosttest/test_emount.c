@@ -2950,6 +2950,61 @@ int main(void)
 		}
 	}
 
+	/* ---- the host's NAM2 name table (cfg_name_get) ----
+	 *
+	 * Written by the ea9up tool, read here to answer message 0x3F.
+	 * Row 6+: [NAM2, up to 3 x (focal word, 64 name bytes)]. */
+	{
+		uint32_t *r6 = host_cfg_slot_mem(6);
+		uint32_t *r7 = host_cfg_slot_mem(7);
+		char name[64];
+		unsigned i;
+
+		host_cfg_reset();
+
+		/* "Sigma 45" in slot 6's first entry, focal 45 mm: name
+		 * bytes packed four per word, little-endian, then 0xFF. */
+		r6[0] = CFG_TYPE_NAME;
+		r6[1] = 45u;
+		for (i = 0; i < 16u; i++) {
+			unsigned byte = i < 8u ? (uint8_t)"Sigma 45" [i] : 0xFFu;
+			r6[2 + i / 4u] = (r6[2 + i / 4u] & ~(0xFFu << (8u * (i % 4u))))
+			                 | (byte << (8u * (i % 4u)));
+		}
+		/* an empty-name entry: focal down, name never -- reads absent */
+		r6[1 + 17u] = 35u;
+		/* "Voigt 35" in slot 7's first entry, focal 35 mm. */
+		r7[0] = CFG_TYPE_NAME;
+		r7[1] = 35u;
+		for (i = 0; i < 16u; i++) {
+			unsigned byte = i < 8u ? (uint8_t)"Voigt 35" [i] : 0xFFu;
+			r7[2 + i / 4u] = (r7[2 + i / 4u] & ~(0xFFu << (8u * (i % 4u))))
+			                 | (byte << (8u * (i % 4u)));
+		}
+
+		if (!cfg_name_get(45, name) || strcmp(name, "Sigma 45") != 0) {
+			fail("cfg_name_get(45): got %d / '%s'",
+			     cfg_name_get(45, name), name);
+		}
+		if (!cfg_name_get(35, name) || strcmp(name, "Voigt 35") != 0) {
+			fail("cfg_name_get(35): got %d / '%s'",
+			     cfg_name_get(35, name), name);
+		}
+		if (cfg_name_get(28, name)) {
+			fail("cfg_name_get(28): a focal with no name read as set");
+		}
+		if (cfg_name_get(24, name)) {
+			fail("cfg_name_get(24): the empty-name entry read as set");
+		}
+
+		/* the firmware's own cfg_write must not touch the name rows */
+		cfg_write(CFG_TYPE_HW, 2u);
+		r6 = host_cfg_slot_mem(6);
+		if (r6[0] != CFG_TYPE_NAME) {
+			fail("cfg_write: erased the host's name row");
+		}
+	}
+
 	/* ---- lens_cal: entry, candidate schedule, window scoring ----
 	 *
 	 * A "boot" here is host_cfg_reset() (blank flash) followed by
@@ -3522,7 +3577,7 @@ int main(void)
 			{ 0x1200, 21 }, { 0x1255, 24 }, { 0x12AA, 25 },
 			{ 0x1300, 28 }, { 0x1355, 32 }, { 0x13AA, 35 },
 			{ 0x1400, 40 }, { 0x1455, 45 }, { 0x14AA, 50 },
-			{ 0x1500, 56 }, { 0x1555, 60 }, { 0x15AA, 75 }, { 0x1600, 80 },
+			{ 0x1500, 56 }, { 0x1555, 60 }, { 0x15AA, 75 }, { 0x1600, 85 },
 			{ 0x1655, 90 }, { 0x16AA, 100 },
 			{ 0x1700, 110 }, { 0x1755, 135 }, { 0x17AA, 140 },
 			{ 0x1800, 160 }, { 0x1855, 180 }, { 0x18AA, 200 },

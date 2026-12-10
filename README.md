@@ -245,7 +245,7 @@ against a real camera unless the note says otherwise.
 | 1.2 | Servo control logic | ✅ | **Where it differs from the stock servo.** The stock runs a cascade — remaining distance → target speed through a four-rung staircase, then velocity error → duty through an incremental PID — at 11 ms per step, with no feedforward, a duty floor that climbs when nothing moves, and a flat 300 ms hold at the end of every move. This one keeps the cascade, because measurement said the structure was right, and changes five things: the staircase becomes a **continuous profile** (speed proportional to remaining distance, no rungs to jump between); the step rate goes to **5 ms**; a **feedforward term** computes the drive that produces the wanted speed instead of making the integrator earn it, which is what fixes small moves; there is **no derivative term** (the feedforward covers what it did, without amplifying encoder noise); and a move **ends when it arrives** — in position *and* slow enough that the coast cannot carry it back out — rather than after a fixed 300 ms. Every constant is measured on the adapter: speed gain, driven and coasting time constants, friction, breakaway spread, stopping distance. The loop this replaces stalled on small corrections and overshot large ones by 334–555 counts; this one lands within **12 counts (3 protocol units) worst case** and has not stalled in over 200 commanded moves. |
 
 | 2 | **Aperture** | | |
-| 2.1 | Use the aperture dial to set the lens focal length | ✅ | The camera's aperture dial is the lens selector: 27 presets from 14 to 280 mm, one per selectable third stop f/1.4–f/28 (f/32 is the calibration entry, §4.4), generated into the image (`src/lens_table.c`). Set the dial to focal ÷ 10, nearest third stop — f/2.8 for a 28 mm, f/5.0 for a 50 mm. See §4.4. |
+| 2.1 | Use the aperture dial to set the lens focal length | ✅ | The camera's aperture dial is the lens selector: 27 presets from 14 to 280 mm, one per selectable third stop f/1.4–f/29 (f/32 is the calibration entry, §4.4), generated into the image (`src/lens_table.c`). Set the dial to focal ÷ 10, nearest third stop (with pinned exceptions) — f/2.8 for a 28 mm, f/5.0 for a 50 mm. See §4.4. |
 
 ---
 
@@ -416,7 +416,7 @@ length and the exit pupil `auto_xpd()` picks. To carry your own set, edit
 `LENS_FOCALS` (or the exit pupils) in the generator, regenerate, rebuild.
 
 > **The aperture dial is a selector, not an exposure control.** Every stop
-> from f/1.4 to f/28 picks a lens entry; only f/1.0, f/1.2 and f/32 do not —
+> from f/1.4 to f/29 picks a lens entry; only f/1.0, f/1.2 and f/32 do not —
 > f/1.0 is "wide open" (see the AF-S guidance below), f/1.2 switches the
 > hardware version (below), f/32 starts the exit-pupil calibration. The
 > lens's own ring sets the real aperture.
@@ -477,7 +477,7 @@ stop whose x10 neighbour is no real lens):
 | f/5.6 | 56 mm |
 | f/6.3 | 60 mm |
 | f/7.1 | 75 mm |
-| f/8.0 | 80 mm |
+| f/8.0 | 85 mm |
 | f/9.0 | 90 mm |
 | f/10 | 100 mm |
 | f/11 | 110 mm |

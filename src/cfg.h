@@ -45,6 +45,14 @@
  * bits, so an append needs no erase and a torn entry reads as blank. */
 #define CFG_TYPE_CALRES CFG_FOURCC('C', 'A', 'L', 'R')
 
+/* Per-focal lens names, written and read by the ea9up host tool -- the
+ * firmware never interprets this record, it only leaves the rows alone.
+ * Rows 6..14, each `[NAM2, entry...]` with up to three entries of 17 words:
+ * the focal as u32, then 64 name bytes, NUL-padded (see core/src/cfg.rs in
+ * the ea9up repository, the format's home).  cfg_slot refuses these types,
+ * so no firmware write can ever collide with a host-written name table. */
+#define CFG_TYPE_NAME   CFG_FOURCC('N', 'A', 'M', '2')
+
 /* 1 and *value set if a valid record exists, else 0. */
 int  cfg_read(uint32_t type, uint32_t *value);
 
@@ -67,6 +75,12 @@ void cfg_write2(uint32_t type, uint32_t v1, uint32_t v2);
  * not swallow it.  get scans for the last entry of `focal`, 0 = none. */
 int  cfg_cal_put(uint16_t focal, uint16_t value);
 int  cfg_cal_get(uint16_t focal, uint16_t *value);
+
+/* The host's NAM2 name table (CFG_TYPE_NAME, rows 6..14): copies the name
+ * recorded for `focal` into `out` (NUL-terminated, at most 63 chars + NUL;
+ * `out` needs 64 bytes) and returns 1; 0 = no name for that focal.  The
+ * table is host-written; the firmware only reads it. */
+int  cfg_name_get(uint16_t focal, char *out);
 
 /* ---- the hardware port (nvm.c on the chip, shim.c on the host) ----
  *

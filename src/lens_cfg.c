@@ -130,4 +130,16 @@ void lens_cfg_apply(uint8_t idx)
 		}
 		em_msg_3F[EM3F_NAME + i] = (uint8_t)c;
 	}
+	/* A host-written name for this focal (the ea9up NAM2 table) is what
+	 * the user chose -- it wins over the compiled-in entry, and the body
+	 * reports it as the lens name, i.e. what EXIF LensModel records. */
+	{
+		char host[64];              /* EM3F_NAME_LEN */
+
+		if (cfg_name_get(l->focal_mm, host)) {
+			for (i = 0; i < EM3F_NAME_LEN; i++) {
+				em_msg_3F[EM3F_NAME + i] = (uint8_t)host[i];
+			}
+		}
+	}
 }

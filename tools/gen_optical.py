@@ -117,14 +117,14 @@ def auto_xpd(focal):
 # from f/1.4 to f/28.  The rule the user follows: set the camera's aperture
 # to focal / 10, on the nearest third stop.  f/32 (0x1A00) is not a preset:
 # it is the exit-pupil calibration entry gesture (src/lens_cal.h).
-LENS_FOCALS = (14, 15, 18, 21, 24, 25, 28, 32, 35, 40, 45, 50, 56, 60, 75, 80,
+LENS_FOCALS = (14, 15, 18, 21, 24, 25, 28, 32, 35, 40, 45, 50, 56, 60, 75, 85,
                90, 100, 110, 135, 140, 160, 180, 200, 220, 250, 280)
 
 # Focals whose dial stop is NOT the nearest third stop of focal / 10: the
 # dial only offers the standard third-stop series, and these common M
 # focal lengths claim a stop whose x10 neighbour does not exist as a lens.
 # Values are the dial's f-number (f/7.1 serves the 75 mm, and so on).
-STOP_OVERRIDE = {15: 1.6, 21: 2.0, 24: 2.2, 60: 6.3, 75: 7.1, 135: 13.0}
+STOP_OVERRIDE = {15: 1.6, 21: 2.0, 24: 2.2, 60: 6.3, 75: 7.1, 85: 8.0, 135: 13.0}
 
 # Hardware-calibrated type 0 values, overriding auto_xpd for these focals.
 TYPE0_OVERRIDE = {35: 650}
@@ -249,7 +249,9 @@ def write_table(prefix, fnum):
         assert av not in seen_av, (fl, hex(av), seen_av)
         seen_av.add(av)
         f = build(fl, auto_xpd(fl), lc3_for(fnum))
-        c.append('\t{ 0x%04Xu, %du, "%d mm", {' % (av, fl, fl))
+        # no compiled-in name: an unset lens reports an empty 0x3F name
+        # until the host writes one into the NAM2 table
+        c.append('\t{ 0x%04Xu, %du, "", {' % (av, fl))
         c.append(c_array(f))
         c.append('\t} },')
     c.append('};')

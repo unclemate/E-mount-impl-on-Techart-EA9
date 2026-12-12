@@ -233,5 +233,16 @@ void trail_fhist(uint32_t page)
 
 		w[11 + i / 2] |= (v & 0xFFFFu) << (16 * (i % 2));
 	}
+	/* w[14..15] are free while EM_MODE_SLOTS stays 6: the POS_A forecast
+	 * score -- smallest and largest error against the next sync's latch,
+	 * signed halves, and how many frames went into them. */
+	{
+		int16_t  lo, hi;
+		uint16_t n;
+
+		em_fcst_err_get(&lo, &hi, &n);
+		w[14] = ((uint32_t)(uint16_t)lo << 16) | (uint16_t)hi;
+		w[15] = n;
+	}
 	diag_page(page, w, 16);
 }

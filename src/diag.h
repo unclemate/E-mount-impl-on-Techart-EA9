@@ -55,8 +55,10 @@
                                            room past the timed snapshots. */
 #define DIAG_PAGE_SIZE  64u
 #define DIAG_PAGES      (DIAG_ROWS * 4u)
-#define DIAG_FORMAT     5u              /* bumped whenever the layout changes,
-                                           so stale rows are never decoded */
+#define DIAG_FORMAT     6u              /* bumped whenever the layout changes,
+                                           so stale rows are never decoded.
+                                           6: the FOCS page's w[13] now holds
+                                           the post-move relaxation sample. */
 
 /* Boot counter in RAM the startup code does not touch, so it survives a warm
  * reset.  If the device is brown-out resetting under motor load, successive
@@ -179,6 +181,22 @@ uint32_t diag_boot_tally(uint32_t rcause);
  * reset; 1 no valid record; 2 record impossible for the reading; 3 a reset
  * stored a new one. */
 #define DIAG_MARK_HOME      0xBBu
+
+/* Post-move relaxation: the servo has braked and reported the move done, but
+ * the mechanism keeps settling under that brake.  Sample the encoder for a
+ * fixed window and return (min drift << 16) | max drift from the given end,
+ * each a signed 16-bit count.  The release build returns at once -- no delay
+ * in the focus path, and no flash access. */
+#define DIAG_RELAX_SAMPLE_MS 150u
+#ifdef EA9_NO_LOG
+static inline uint32_t diag_relax_sample(int32_t end)
+{
+	(void)end;
+	return 0;
+}
+#else
+uint32_t diag_relax_sample(int32_t end);
+#endif
 
 #ifdef EA9_NO_LOG
 static inline void diag_tally_mark(uint8_t code, uint8_t data)

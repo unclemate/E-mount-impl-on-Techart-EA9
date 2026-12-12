@@ -197,6 +197,13 @@ int32_t em_reach(int32_t left, uint32_t t_ms);
  * higher positions, -1 toward lower. */
 void em_set_motor(int8_t dir);
 
+/* The POS_A forecast's own score, accumulated across the session: how far the
+ * position the last status frame forecast (pl[2..3] while the motor ran) sat
+ * from the position actually latched at the following frame sync.  The body
+ * files that forecast under the next frame's image, so this is the bias, one
+ * frame wide, that a scan-based AF decision inherits from us. */
+void em_fcst_err_get(int16_t *lo, int16_t *hi, uint16_t *n);
+
 /* Message 0x06 payload[32..38]: the position trace within the last frame.
  * Call with the position just read (protocol units), as often as the loop
  * runs: the first call after a frame sync latches it and publishes the last
@@ -371,9 +378,24 @@ extern const volatile uint8_t *em_optical_file;
  * worth.  Reported in message 0x06 payload[13..14], and used by everything
  * that moves in defocus units -- Move mode 6, and a Scan whose speed code has
  * bit 7 set -- so what the body is told and what the lens does are one
- * number.  A placeholder constant: the old focal-length ladder had no basis,
- * and the real scale depends on the aperture of the M lens in front. */
-#define EM_DEFOCUS_SCALE 10u
+ * number.  autofocus.md 2.6 measures 18-22 on native f/1.8 primes wide
+ * open, and the scale grows with the f-number.  The old placeholder 10
+ * was about half the wide-open value, which halves every correction the
+ * body derives from a phase-detect result -- the leading suspect for
+ * one-shot AF landing short (back focus) while continuous AF, which
+ * re-corrects every frame, looks fine.  Tracking (continuous AF) runs at
+ * EM_SCALE_TRACKING instead. */
+
+/* The ONE-SHOT defocus scale per focal length, hardware-calibrated like the
+ * exit-pupil rows: bisect on the camera (back focus = too small, front focus
+ * = too large) and write the converged value here for your lens and its
+ * wide-open aperture.  An entry applies to every preset focal from it up to
+ * the next entry; below the first, EM_DEFOCUS_SCALE_FALLBACK.  The scale
+ * grows with the f-number, so the value is only exact at the aperture it was
+ * calibrated at -- recalibrate if you work stopped down. */
+#define EM_DEFOCUS_SCALE_TABLE   { 35, 10 }, { 75, 17 }
+#define EM_DEFOCUS_SCALE_N       2u
+#define EM_DEFOCUS_SCALE_FALLBACK 17u
 
 /* The defocus scale as currently advertised, read back from the frame. */
 uint16_t em_defocus_scale(void);

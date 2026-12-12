@@ -17,6 +17,10 @@ static unsigned cfg_slot(uint32_t type)
 		return 4u;
 	case CFG_TYPE_CALRES:
 		return 5u;
+	/* Rows 6..14 are the host's NAM2 name table (cfg.h) -- cfg_slot never
+	 * returns them, so cfg_write/cfg_erase cannot clobber a name row. */
+	case CFG_TYPE_NAME:
+		return 0u;
 	default:
 		return 0u;
 	}
@@ -138,6 +142,88 @@ int cfg_cal_get(uint16_t focal, uint16_t *value)
 			continue;           /* torn: focal down, value never */
 		}
 		if ((uint16_t)r[w] == focal) {
+			best = (uint16_t)r[w + 1];
+			found = 1;
+		}
+	}
+	if (found) {
+		*value = best;
+	}
+	return found;
+}
+
+/* The host's name table: rows 6..14, each [NAM2, entry...] with up to three
+ * entries of 17 words -- the focal as u32, then 64 name bytes NUL-padded
+ * (the format's home is core/src/cfg.rs in the ea9up repository).  Entries
+ * are present when the focal word is not blank; the name runs to the first
+ * NUL or blank byte. */
+#define CFG_NAME_ROWS   9u
+#define CFG_NAME_ENTRY  17u
+#define CFG_NAME_PERROW 3u
+
+int cfg_name_get(uint16_t focal, char *out)
+{
+	unsigned slot;
+	unsigned e;
+
+	for (slot = 6u; slot < 6u + CFG_NAME_ROWS; slot++) {
+		const volatile uint32_t *r = cfgp_row(slot);
+
+		if (r[0] != CFG_TYPE_NAME) {
+			continue;
+		}
+		for (e = 0; e < CFG_NAME_PERROW; e++) {
+			unsigned base = 1u + e * CFG_NAME_ENTRY;
+			unsigned i;
+
+			if (base + CFG_NAME_ENTRY > CFG_ROW_WORDS) {
+				break;
+			}
+			if ((uint16_t)r[base] != focal) {
+				continue;
+			}
+			for (i = 0; i < CFG_NAME_ENTRY * 4u - 4u; i++) {
+				char c = (char)(r[base + 1u + i / 4u]
+				                >> (8u * (i % 4u)));
+				if (c == '\0' || c == '\xff') {
+					break;
+				}
+				out[i] = c;
+			}
+			/* an entry with no name bytes (a host write torn before
+			 * the name went down) must not hide a later row's real
+			 * entry for the focal -- keep scanning */
+			if (i > 0u) {
+				out[i] = '\0';
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+/* The host's scale table: row 15, [DFS2, {focal u32, scale u32} ...],
+ * latest entry for a focal winning -- the host rewrites the row, so in
+ * practice each focal appears once, but scanning to the end costs nothing
+ * and keeps a torn rewrite honest.  A scale of 0 reads as not recorded. */
+int cfg_scale_get(uint16_t focal, uint16_t *value)
+{
+	const volatile uint32_t *r = cfgp_row(15u);
+	unsigned w;
+	int found = 0;
+	uint16_t best = 0;
+
+	if (r[0] != CFG_TYPE_SCALE) {
+		return 0;
+	}
+	for (w = 1u; w + 2 <= CFG_ROW_WORDS; w += 2) {
+		if (r[w] == 0xFFFFFFFFu) {
+			break;
+		}
+		if (r[w + 1] == 0xFFFFFFFFu) {
+			continue;           /* torn: focal down, scale never */
+		}
+		if ((uint16_t)r[w] == focal && (uint16_t)r[w + 1] != 0u) {
 			best = (uint16_t)r[w + 1];
 			found = 1;
 		}

@@ -328,7 +328,7 @@ void host_cs_edge(int level)
  * (src/cfg.c): cfg.c keeps the record logic and calls the cfgp_* port,
  * which this shim backs with plain RAM -- blank words 0xFFFFFFFF, like
  * erased flash, so torn writes can be simulated by hand. */
-#define HOST_CFG_ROWS 8
+#define HOST_CFG_ROWS 16                 /* the real region's row count */
 static uint32_t host_cfg_row[HOST_CFG_ROWS][CFG_ROW_WORDS];
 
 void host_cfg_reset(void)

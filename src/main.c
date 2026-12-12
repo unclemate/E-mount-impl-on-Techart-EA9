@@ -398,7 +398,7 @@ enum { RST_END_TIMEOUT, RST_END_STILL, RST_END_STOP, RST_END_REVERSED };
  * If it is worth trying again it should be as two ceilings -- the profile
  * clamped here and only the breakaway boost allowed past -- and on its own,
  * not alongside three other changes as it was in 5.03. */
-#define MOVE_DUTY       1280
+#define MOVE_DUTY       1280   /* the stock's own duty ceiling, .data @0x9E94 */
 
 /* The speed range a Scan or a Drive is mapped into, in COUNTS PER SECOND.
  *
@@ -438,11 +438,16 @@ static const struct servo_cfg STOCK = {
 	.ff_offset = 134,
 	.tau_ms    = 26,          /* the DRIVEN time constant, not the coast */
 	.kp_div    = 50,
+	.kv_div    = 60,         /* stock staircase law: counts/s per duty */
+	.pid_ki      = 38,        /* stock 150 scaled to our 4x control rate
+	.pid_kp      = 125,        * (stock steps on the ~20 ms 0x04 frame
+	.pid_kd      = 75,         * clock; raw stock gains at 5 ms slam
+	.pid_dfloor  = 200);       * rail to rail -- trail a16eb9 */
 	/* Arrival also requires the mechanism to be slow enough that the
 	 * coast cannot carry it out of tolerance: 16 counts over a 33 ms
 	 * coast is 0.5 counts/ms. */
-	.v_arrive     = 500,
-	.arrive_steps = 2,
+	.v_arrive     = 300,
+	.arrive_steps = 3,
 
 	/* THE BREAKAWAY SEARCH: climb 2.5% of PER per 5 ms step while stuck,
 	 * and drop the whole lot the instant the mechanism goes.
@@ -468,9 +473,19 @@ static const struct servo_cfg STOCK = {
 	.duty_floor = 200,        /* below it, zero -- see servo.h */
 	.duty_max   = MOVE_DUTY,
 
-	.tolerance     = 12,
+	.tolerance     = 8,       /* body's AF loop re-corrects a landing error
+	                           * quantized per frame; a wide band feeds a
+	                           * period-2 ping-pong (front/back alternation) */
 	.settle_counts = 40,
-	.aim_ahead     = 0,       /* zero at this profile speed; see servo.h */
+	.aim_ahead     = 0,
+	.aim_abs       = 0,       /* the 35mm's coupling play flips the landing
+	                           * whichever way we approach; a 30-count bias
+	                           * only widened the landing band and made the
+	                           * body drop its focus-confirm (db5470) */
+	.hys_final = 25,          /* unidirectional final approach: a downward
+	                           * leg overshoots 25 counts below and re-aims,
+	                           * so every landing travels up -- takes up the
+	                           * 35mm's helicoid play the same way each shot */
 	.noise     = 8,
 	.stall_ms  = 300,         /* must outlast the integral's climb */
 	.timeout_ms = 3000,
@@ -500,6 +515,12 @@ static const struct servo_cfg STOCK = {
 
 static uint16_t g_home_trace[SERVO_TRACE_N];
 static uint8_t  g_home_trace_n;
+
+/* The first slow downward move of a boot writes its duty/speed trace to the
+ * park step's page (30).  Page flash cannot be rewritten between erases, so
+ * once written the park record for that page is skipped. */
+static uint8_t  g_move_traced;
+static uint32_t g_move_trace_words[12];
 
 /* Set once the boot reset has found the infinity stop.  Until then
  * abs_encoder_track() is measured from wherever the mechanism happened to be
@@ -1081,6 +1102,30 @@ static void shutdown_park(void)
 			w[12] = ((uint32_t)r.outcome << 16) | r.ms;
 			w[13] = (g_flash_boots << 16) | (g_boot & 0xFFFFu);
 			w[15] = 2;
+			if (g_move_traced) {
+				/* The anomaly trace claimed this page -- see
+				 * the capture at the focus move record.
+				 * Page flash cannot be rewritten between
+				 * erases, so the park record yields. */
+				unsigned k;
+
+				w[2]  = 0x44555459u;   /* "DUTY" */
+				w[4]  = g_move_trace_words[0];
+				w[5]  = g_move_trace_words[1];
+				w[6]  = g_move_trace_words[2];
+				w[7]  = g_move_trace_words[3];
+				w[8]  = g_move_trace_words[4];
+				w[9]  = g_move_trace_words[5];
+				w[10] = g_move_trace_words[6];
+				w[11] = g_move_trace_words[7];
+				w[12] = g_move_trace_words[8];
+				w[13] = g_move_trace_words[9];
+				w[14] = g_move_trace_words[10];
+				w[15] = g_move_trace_words[11];
+				for (k = 0; k < 12; k++) {
+					g_move_trace_words[k] = 0;
+				}
+			}
 			diag_page(MOTOR_PAGE0 + 2, w, 16);
 		}
 		trail_fhist(FHIST_PAGE);
@@ -1128,6 +1173,9 @@ static uint8_t  g_last_op;      /* enum em_focus_op of the running instruction *
  * is answered by the leg it stopped, the others are re-run from rest. */
 static uint8_t  g_abort_pending;
 static uint8_t  g_abort_by_stop;
+/* The Stop's event was already posted in focus_cut, while the leg was still
+ * settling -- so the report paths below must not post it a second time. */
+static uint8_t  g_stop_acked;
 
 /* An instruction the retarget hook could not apply to the running leg --
  * a Stop, a Scan, a Drive.  Handed forward so nothing is lost when the leg
@@ -1437,7 +1485,19 @@ static void focus_cut(const struct em_focus_cmd *c)
 {
 	g_abort_pending = 1;
 	g_abort_by_stop = (c->op == EM_OP_STOP);
-	if (!g_abort_by_stop) {
+	if (g_abort_by_stop) {
+		/* ACK THE STOP AT ONCE.  The servo's abort settle (the hold
+		 * and the creep rounds, up to 1.5 s) runs before focus_run
+		 * returns, and the ack used to be posted only after that.
+		 * The body's patience for its own Stop is shorter than the
+		 * settle: it dropped its focus-confirm, rescanned, and the
+		 * rescan endpoints alternated (trail 501d34: green box gone
+		 * while focusing continued).  Posting here goes out on the
+		 * very next frame -- the settle's pump sees to that. */
+		if (em_post_event(EM_REC_STOP, 0x01u)) {
+			g_stop_acked = 1;
+		}
+	} else {
 		g_next         = *c;
 		g_next_pending = 1;
 	}
@@ -1665,6 +1725,25 @@ static uint8_t focus_run(int32_t want, uint16_t target_u,
 	g_absorb_pending = 0;   /* a takeover belongs to the leg it arrived in */
 	forecast_model(cfg);
 	servo_move_rel(delta, cfg, &r);
+	if (r.outcome == SERVO_ABORTED && g_move_dir < 0
+	    && cfg->hys_final > 0) {
+		struct servo_result r2;
+
+		/* A cut in a downward leg stops the mechanism travelling
+		 * DOWN, so that stop's final approach is the wrong way: the
+		 * coupling play lands it on the far side of focus from an
+		 * upward landing, and shots whose last move was cut on the
+		 * down-sweep alternate against shots that landed up.  The
+		 * trail (f40fc4) proved the physical drift is gone -- this
+		 * is the remaining direction asymmetry.  Redo the stop as a
+		 * short UPWARD leg so every stop ends travelling up. */
+		g_move_dir       = 1;
+		g_abort_pending  = 0;   /* the cut was consumed; without this
+		                         * the micro leg aborted itself on its
+		                         * first iteration (trail: the 90 ms
+		                         * zero-motion ABORTED legs) */
+		servo_move_rel(cfg->hys_final, cfg, &r2);
+	}
 	g_moving      = 0;
 	focus_report();
 
@@ -1699,6 +1778,25 @@ static uint8_t focus_run(int32_t want, uint16_t target_u,
 		diag_page(FOCUS_PAGE[g_focus_moves], w, 16);
 	}
 
+	/* A downward move that took over a second is the anomaly to catch:
+	 * saturated duty should cross the travel in ~500 ms.  Persist its
+	 * duty/speed trace once per boot, on the park step's page. */
+	if (!g_move_traced && delta < -500 && r.ms > 1000u
+	    && r.trace_n > 0) {
+		unsigned k, n;
+
+		for (k = 0; k < 12; k++) {
+			g_move_trace_words[k] = 0;
+		}
+		n = r.trace_n < 24u ? r.trace_n : 24u;
+		for (k = 0; k < n; k += 2) {
+			g_move_trace_words[k / 2] =
+			        ((uint32_t)r.trace[k] << 16)
+			        | (k + 1 < n ? r.trace[k + 1] : 0);
+		}
+		g_move_traced = 1;
+	}
+
 	{
 		struct focus_rec *rec =
 			&g_focus_ring[g_focus_ring_n % FOCUS_LAST_N];
@@ -1725,7 +1823,7 @@ static uint8_t focus_run(int32_t want, uint16_t target_u,
  * replacement leaves the report to the newcomer. */
 static void focus_report_cut(uint8_t running, uint8_t drive_param)
 {
-	if (g_abort_by_stop) {
+	if (g_abort_by_stop && !g_stop_acked) {
 		em_post_event(EM_REC_STOP, 0x01u);
 	} else if (g_next_pending && running == EM_OP_DRIVE
 	           && (g_next.op == EM_OP_SCAN || g_next.op == EM_OP_DRIVE)) {
@@ -1977,6 +2075,7 @@ static void mf_return(void)
 	g_last_op       = EM_OP_NONE;
 	g_abort_pending = 0;
 	g_abort_by_stop = 0;
+	g_stop_acked    = 0;
 	outcome = focus_run(0, focus_counts_to_em06(0), &g_mf_cfg);
 	(void)outcome;
 
@@ -2029,6 +2128,7 @@ static void focus_exec(const struct em_focus_cmd *c)
 	g_last_op       = c->op;
 	g_abort_pending = 0;
 	g_abort_by_stop = 0;
+	g_stop_acked    = 0;
 
 	/* A new instruction clears the scan status, and a 1F 00 still waiting
 	 * out its five frames (Yongnuo FUN_08016654). */
@@ -2076,7 +2176,10 @@ static void focus_exec(const struct em_focus_cmd *c)
 			 * score's abort term (lens_cal.h), not the wider
 			 * replacement count the trail keeps. */
 			lens_cal_note_abort();
-			em_post_event(EM_REC_STOP, 0x01u);
+			if (!g_stop_acked) {
+				em_post_event(EM_REC_STOP, 0x01u);
+			}
+			g_stop_acked = 0;
 		}
 	} else if (!g_leg_silent) {
 		/* A 0x34 move is answered by its own reply, not by 1D 00;

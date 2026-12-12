@@ -48,7 +48,7 @@ uint8_t optical_patch_slot_b(uint16_t focal, uint16_t t0)
 void optical_patch_build(uint8_t idx)
 {
 	uint16_t focal = lens_table[idx].focal_mm;
-	uint16_t t0 = lens_cal_effective_type0(focal);
+	uint16_t t0 = lens_cal_effective_type0(lens_table[idx].select_av);
 
 	memcpy(served, lens_table[idx].optical, sizeof served);
 	if (t0 != 0) {

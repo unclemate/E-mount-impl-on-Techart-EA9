@@ -32,6 +32,11 @@ uint16_t lens_cfg_selected_focal_mm(void)
 	return lens_table[g_sel_idx].focal_mm;
 }
 
+uint16_t lens_cfg_selected_select_av(void)
+{
+	return lens_table[g_sel_idx].select_av;
+}
+
 uint8_t lens_cfg_booted_idx(void)
 {
 	return g_boot_idx;

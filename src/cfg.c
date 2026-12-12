@@ -97,9 +97,9 @@ void cfg_write2(uint32_t type, uint32_t v1, uint32_t v2)
 }
 
 /* The journal: entries of two words appended into slot 5's row, latest
- * entry for a focal winning.  An entry is present when both words are not
- * blank, so a write cut off after the focal reads as absent. */
-int cfg_cal_put(uint16_t focal, uint16_t value)
+ * entry for a key winning.  An entry is present when both words are not
+ * blank, so a write cut off after the key reads as absent. */
+int cfg_cal_put(uint16_t key, uint16_t value)
 {
 	unsigned slot = cfg_slot(CFG_TYPE_CALRES);
 	const volatile uint32_t *r = cfgp_row(slot);
@@ -117,13 +117,13 @@ int cfg_cal_put(uint16_t focal, uint16_t value)
 	if (w + 2 > CFG_ROW_WORDS) {
 		return 0;                   /* full -- the caller must say so */
 	}
-	e[0] = focal;
+	e[0] = key;
 	e[1] = value;
 	cfgp_write(slot, w, e, 2);
 	return 1;
 }
 
-int cfg_cal_get(uint16_t focal, uint16_t *value)
+int cfg_cal_get(uint16_t key, uint16_t *value)
 {
 	unsigned slot = cfg_slot(CFG_TYPE_CALRES);
 	const volatile uint32_t *r = cfgp_row(slot);
@@ -141,7 +141,7 @@ int cfg_cal_get(uint16_t focal, uint16_t *value)
 		if (r[w + 1] == 0xFFFFFFFFu) {
 			continue;           /* torn: focal down, value never */
 		}
-		if ((uint16_t)r[w] == focal) {
+		if ((uint16_t)r[w] == key) {
 			best = (uint16_t)r[w + 1];
 			found = 1;
 		}

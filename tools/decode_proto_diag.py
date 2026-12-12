@@ -67,6 +67,7 @@ TAGS = {0x424F4F54: "BOOT  app is executing",
         0x43415000: "CAP   raw bytes of one receive window",
         0x4D4F5452: "MOTR  supply and encoder around one drive step",
         0x54524143: "TRAC  raw encoder across one drive pulse",
+        0x44555459: "DUTY  per-step trace of one slow move: (v_meas<<16|duty) pairs, 16 ms apart",
         0x30595244: "DRY0  build marker: motor drive ENABLED",
         0x31595244: "DRY1  build marker: motor drive SUPPRESSED (control)",
         0x54495551: "QUIT  the body stopped sending",
@@ -357,6 +358,18 @@ def decode_trail(blob, label):
                 for mid in (0x03, 0x04, 0x1B):
                     mark = "offered" if offer >> (mid - 1) & 1 else "NOT OFFERED"
                     print(f"           id {mid:#04x}: {mark}")
+            continue
+        if w[2] == 0x44555459:
+            def sgn(v):
+                return v - 0x10000 if v >= 0x8000 else v
+            pairs = []
+            for k in range(12):
+                hi = sgn((w[4 + k] >> 16) & 0xFFFF)
+                lo = sgn(w[4 + k] & 0xFFFF)
+                pairs.append((hi, lo))
+            print(f"page {p:2d}  {tag}: t={w[3]} ms, {len(pairs)*2} samples, 16 ms apart")
+            for k, (d, v) in enumerate(pairs):
+                print(f"         t+{k*32:4d} ms   duty {d:+6d}   v {v:+6d} counts/s")
             continue
         if w[2] == TRAC:
             n, step = (w[3] >> 16) & 0xFFFF, w[3] & 0xFFFF

@@ -328,7 +328,7 @@ void em_scan_finish(void);
  *
  * `param` is the event's second byte: 0x00 for Move and Scan, 0x01 for Stop,
  * and for Drive the top six bits of the Drive record's rec[1]. */
-void em_post_event(uint8_t code, uint8_t param);
+uint8_t em_post_event(uint8_t code, uint8_t param);
 
 /* How many 50-byte frames have actually gone out. */
 extern volatile uint16_t em_events_sent;

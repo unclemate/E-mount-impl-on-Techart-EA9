@@ -219,6 +219,20 @@ struct servo_cfg {
 	 * large enough to cover for a bad one. */
 	uint16_t kp_div;
 
+	/* THE STOCK STAIRCASE SCALE, in percent.  The stock EA9 1.8.0 maps
+	 * |err| to rungs 50/100/250 at the 100/300/600 count thresholds with
+	 * an err/2 taper inside 100 -- but its rungs feed an unknown-gain PID
+	 * before the motor, so their duty magnitude is not recoverable from
+	 * the binary.  300% puts the damping balance point of the top rung
+	 * at the stock's own 22.7 counts/ms cruise against this plant. */
+	uint16_t stair_scale;
+
+	/* THE STOCK VELOCITY DAMPING -- counts/s of measured speed per unit
+	 * of duty subtracted by the staircase law (stock EA9 1.8.0 drives its
+	 * PID with stair - velocity; without the stock's recovered gains the
+	 * damping alone stands in for it). */
+	uint16_t kv_div;
+
 	/* THE BREAKAWAY BOOST -- a floor that climbs, and NOT an integrator.
 	 *
 	 * Breakaway is a DISTRIBUTION: twelve ramp trials gave 180..340, the
@@ -340,6 +354,37 @@ struct servo_cfg {
 	 * a guard that fired against a shifted target would be describing a
 	 * place the caller never asked for. */
 	int16_t  aim_ahead;
+
+	/* THE ABSOLUTE APPROACH OFFSET -- counts past the target in a FIXED
+	 * encoder direction, NOT multiplied by the leg's travel direction.
+	 *
+	 * aim_ahead biases by travel direction, so repeated AF at one target
+	 * -- which starts from wherever the previous shot landed, alternating
+	 * sides -- alternates its approach direction and lands alternately
+	 * either side (measured: strict front/back alternation, shot to shot,
+	 * with aim_ahead 60).  aim_abs gives every leg the same absolute
+	 * overshoot-and-return, so the final approach always comes from one
+	 * side and gear/helicoid backlash cannot flip the landing.  0
+	 * disables it. */
+	int16_t  aim_abs;
+
+	/* THE UNIDIRECTIONAL FINAL APPROACH -- counts BELOW the target that a
+	 * downward leg overshoots to before re-aiming at the target, so the
+	 * landing always happens travelling UP.  Unlike aim_abs the settle
+	 * test ends ON the target: the offset is only the turnaround point of
+	 * the first leg.  This is backlash compensation for lenses whose
+	 * helicoid play lands alternately either side of focus when the
+	 * approach direction alternates (35 mm: strict shot-to-shot front/back
+	 * alternation; 75/80 mm: none).  0 disables it. */
+	int16_t  hys_final;
+
+	/* THE STOCK VELOCITY LOOP -- real constants from the stock image's
+	 * .data at 0x9E94.  ki == 0 selects the old direct-staircase path
+	 * (what the host tests were tuned against). */
+	int16_t  pid_kp;
+	int16_t  pid_ki;
+	int16_t  pid_kd;
+	int16_t  pid_dfloor;   /* minimum duty while the accumulator is live */
 
 	/* Encoder jitter, counts.  Measured 3-5 peak to peak, sigma 0.8, over
 	 * four no-drive cases in two runs.  8 is comfortably clear of it. */

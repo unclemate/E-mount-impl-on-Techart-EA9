@@ -2089,20 +2089,23 @@ static void status06_focus(void)
 	}
 	put16(em_msg_06, EM06_DEFOCUS, em_defocus_scale_dynamic());
 	/* A frame sync with no reading after it yet: latch now, projecting the
-	 * last readings a little past the edge (ring_interp). */
+	 * last readings a little past the edge (ring_interp).  The latch still
+	 * feeds the direction/trace fields; only the two position fields
+	 * stopped reading it. */
 	if (g_sub_vd != em_vd_edges) {
 		latch_frame();
 	}
-	put16(em_msg_06, EM06_POS_B, g_sub[0]);
+	/* THE STOCK'S FRESHNESS (stock FUN_00008cc0 reads the encoder right
+	 * before each reply): the body's AF loop computed on a frame-latched
+	 * position ping-pongs (period-2 front/back alternation, shot to
+	 * shot).  g_pos_now is the latest encoder poll, at most one control
+	 * loop old -- report it, not the frame latch. */
+	put16(em_msg_06, EM06_POS_B, g_pos_now);
 	{
-		int32_t at   = g_sub[0];
-		int32_t left = (int32_t)g_pos_target - at;
-		int32_t d    = m ? forecast06(left, m) : 0;
-
 		if (m) {
 			uint16_t pa;
 			g_pos_rest_held = 0;
-			pa = clamp_travel(at + d);
+			pa = g_pos_now;
 			put16(em_msg_06, EM06_POS_A, pa);
 			g_posA_sent  = pa;
 			g_posA_valid = 1;
@@ -2112,7 +2115,7 @@ static void status06_focus(void)
 			 * pl[2..3].  The body takes 13 frames of an unchanged
 			 * pl[2..3] as the end of a Drive (msg_0x06.md). */
 			if (!g_pos_rest_held) {
-				g_pos_rest      = (uint16_t)at;
+				g_pos_rest      = (uint16_t)g_pos_now;
 				g_pos_rest_held = 1;
 			}
 			put16(em_msg_06, EM06_POS_A, g_pos_rest);
@@ -2175,13 +2178,15 @@ static volatile uint8_t g_event_code[EM_EVENT_Q];
 static volatile uint8_t g_event_param[EM_EVENT_Q];
 static volatile uint8_t g_event_n;
 
-void em_post_event(uint8_t code, uint8_t param)
+uint8_t em_post_event(uint8_t code, uint8_t param)
 {
 	if (g_event_n < EM_EVENT_Q) {
 		g_event_code[g_event_n]  = code;
 		g_event_param[g_event_n] = param;
 		g_event_n++;
+		return 1;
 	}
+	return 0;       /* queue full: the caller must not treat it as sent */
 }
 
 /* The answers waiting to ride in the next tail, already converted. */

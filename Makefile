@@ -69,8 +69,18 @@ OPT     := -O2
 # callers' page-building code is dead and goes with it.
 CONFIG  := -DNDEBUG -DEA9_NO_LOG
 LOGSRCS :=
+else ifeq ($(BUILD),diag)
+# A release-speed build with the trail ON.  The trail writes ONLY the LOG
+# region (0x16000-0x1C000, nvm.h); the cfg region is untouched, so the
+# parameters survive.  For one-shot diagnosis, not for daily use: it erases
+# LOG pages as it runs, and LOG wears the flash like any write would.
+OBJDIR  := $(OUT)/obj-diag
+TARGET  := $(OUT)/ea9-diag
+OPT     := -O2
+CONFIG  := -DNDEBUG
+LOGSRCS := src/diag.c src/trail.c
 else
-$(error BUILD must be debug or release, not "$(BUILD)")
+$(error BUILD must be debug, release or diag, not "$(BUILD)")
 endif
 
 # -MMD -MP: emit header dependencies.  Without them, editing a .h leaves every
@@ -116,7 +126,14 @@ ifeq ($(BUILD),debug)
 	@grep -q DRY0 $(TARGET).bin \
 	  && echo "  verified: motor drive ENABLED (DRY0 marker)" \
 	  || { echo "  FAIL: no DRY0 marker in the image"; exit 1; }
-else
+else ifeq ($(BUILD),diag)
+	@# The diag build carries the trail ON PURPOSE, but only into the LOG
+	@# region; require the same marker the debug build requires, so a
+	@# diag image that silently lost the trail is caught too.
+	@grep -q BTPA $(TARGET).bin \
+	  && echo "  verified: trail compiled in, LOG region only (0x16000)" \
+	  || { echo "  FAIL: no BTPA marker in the diag image"; exit 1; }
+else ifeq ($(BUILD),release)
 	@# The release image is checked for the OPPOSITE of the debug image: the
 	@# marker page is written by the trail, so its absence says the trail
 	@# really is gone from the binary and not merely quiet at runtime.
@@ -145,6 +162,9 @@ release:
 
 debug:
 	@$(MAKE) --no-print-directory BUILD=debug all
+
+diag:
+	@$(MAKE) --no-print-directory BUILD=diag all
 
 $(OBJDIR):
 	@mkdir -p $(OBJDIR)

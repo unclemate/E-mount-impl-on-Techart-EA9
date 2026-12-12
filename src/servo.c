@@ -42,7 +42,7 @@ static uint32_t s_t_exit;
 static uint8_t  s_exit_valid;
 
 /* Trace sample spacing.  24 samples covers 192 ms of a 400 ms timeout. */
-#define SERVO_TRACE_MS 8
+#define SERVO_TRACE_MS 16
 
 /* THE CONTROL PERIOD.
  *
@@ -96,6 +96,8 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	 * target so that stopping at the near edge of the arrival band leaves
 	 * it ON the target.  See cfg->aim_ahead. */
 	int32_t  aim;
+	int      hys_armed = 0;    /* downward leg still steering for the
+	                           * hys_final turnaround point */
 	uint32_t t0     = millis();
 	uint32_t t_last_move = t0;
 	int32_t  last   = start;   /* last reading that cleared the noise band */
@@ -115,10 +117,16 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	uint32_t t_ctl   = t0;
 	int32_t  pos_ctl = start;
 	int32_t  v_meas  = 0;
-	int32_t  v_prev  = 0;      /* last step's commanded speed */
 	int32_t  duty    = 0;
 	int32_t  boost   = 0;      /* the climbing floor; see servo.h */
 	uint8_t  n_still = 0;      /* consecutive steps meeting the arrival test */
+
+	/* THE STOCK VELOCITY LOOP'S ACCUMULATOR (FUN_00008bfc's param_1[13])
+	 * and its last two velocity errors -- per-leg, like everything else. */
+	int32_t  u_pid  = 0;
+	int32_t  u_ve1  = 0;
+	int32_t  u_ve2  = 0;
+	int32_t  v_actf = 0;       /* EMA of the per-step travel */
 
 	/* The reversal brake window.  Only a genuine slam goes through it now;
 	 * see cfg->reverse_brake_above. */
@@ -147,7 +155,13 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	out->trace_n        = 0;
 	out->trace_ms       = SERVO_TRACE_MS;
 
-	aim = target + (int32_t)leg_sign * cfg->aim_ahead;
+	aim = target + cfg->aim_abs;
+	if (cfg->hys_final && leg_sign < 0) {
+		/* Downward leg: steer PAST the target first so the landing
+		 * always happens travelling up -- see cfg->hys_final. */
+		aim       = target - cfg->hys_final;
+		hys_armed = 1;
+	}
 
 	if (!cfg->dry) {
 		motor_attach_pins();
@@ -180,13 +194,6 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 		pos = abs_encoder_track();
 		now = millis();
 
-		if (out->trace_n < SERVO_TRACE_N
-		    && (out->trace_n == 0
-		        || (uint32_t)(now - t_trace) >= SERVO_TRACE_MS)) {
-			t_trace = now;
-			out->trace[out->trace_n++] = abs_encoder_raw();
-		}
-
 		if (pos > last + cfg->noise || pos < last - cfg->noise) {
 			if (!duty_first && duty) {
 				duty_first = (uint16_t)(duty < 0 ? -duty : duty);
@@ -205,6 +212,14 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			if (past > out->peak_overshoot) {
 				out->peak_overshoot = past;
 			}
+		}
+
+		/* Reached the turnaround point: re-aim at the real target.  The
+		 * return leg then lands travelling up, every time. */
+		if (hys_armed && pos <= aim) {
+			aim       = target;
+			hys_armed = 0;
+			n_still   = 0;
 		}
 
 		/* --- the body may move the goalposts ---------------------- */
@@ -228,7 +243,13 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					target      = nt;
 					out->target = target;
 					aim         = target
-					              + (int32_t)leg_sign * cfg->aim_ahead;
+					              + cfg->aim_abs;
+					hys_armed   = 0;
+					if (cfg->hys_final && leg_sign < 0) {
+						aim       = target
+						            - cfg->hys_final;
+						hys_armed = 1;
+					}
 				} else if (change > cfg->retarget_min) {
 					int16_t ns = (nt >= pos) ? 1 : -1;
 					/* Captured BEFORE leg_sign is updated.
@@ -254,7 +275,13 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					leg_start   = pos;
 					leg_sign    = ns;
 					aim         = target
-					              + (int32_t)ns * cfg->aim_ahead;
+					              + cfg->aim_abs;
+					hys_armed   = 0;
+					if (cfg->hys_final && leg_sign < 0) {
+						aim       = target
+						            - cfg->hys_final;
+						hys_armed = 1;
+					}
 					t_leg       = now;
 					t_last_move = now;
 
@@ -360,6 +387,37 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 		 * within a millisecond and prove nothing. */
 		if (servo_settled(cfg, aim - pos, v_meas)) {
 			if (n_still >= cfg->arrive_steps) {
+				/* THE CREEP CHECK.  The trail (diag run 0x16000)
+				 * measured 0..174 counts of drift within 150 ms
+				 * of a landed move, brake on: the body's AF loop
+				 * corrects against the drifted position and
+				 * ping-pongs, shot to shot.  So before declaring
+				 * OK, brake and verify: any real movement over
+				 * the noise band reopens the leg and the servo
+				 * re-lands -- which is the stock's many-small-
+				 * moves convergence, seen from the body. */
+				if (!cfg->dry) {
+					motor_drive(0);
+					motor_brake();
+				}
+				{
+					int32_t pre = pos;
+					uint32_t t_ver = now;
+
+					do {
+						pos = abs_encoder_track();
+						now = millis();
+					} while ((uint32_t)(now - t_ver) < 30u);
+
+					if (pos > pre + cfg->noise
+					    || pos < pre - cfg->noise) {
+						t_last_move = now;
+						n_still     = 0;
+						v_meas      = 0;
+						pos_ctl     = pos;
+						continue;
+					}
+				}
 				out->outcome = SERVO_OK;
 				break;
 			}
@@ -416,7 +474,7 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 		if (!holding && (uint32_t)(now - t_ctl) >= SERVO_STEP_MS) {
 			int32_t dt = (int32_t)(now - t_ctl);
 			int32_t err = aim - pos;
-			int32_t v_target, v_ff, ev, mag, want;
+			int32_t v_target, mag, want;
 
 			/* counts/s, from this step's own interval rather than
 			 * the nominal one -- the loop is polled, not timed, so
@@ -426,16 +484,6 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 
 			v_target = clamp32(err * 1000 / (int32_t)cfg->stop_ms,
 			                   -cfg->v_cruise, cfg->v_cruise);
-			ev = v_target - v_meas;
-
-			/* The drive that PRODUCES this speed, not the one that
-			 * would hold it: u = (v + tau * dv/dt) / k.  See
-			 * servo.h -- without the second term the mechanism
-			 * lags the profile by tau and arrives long, in
-			 * proportion to the distance. */
-			v_ff = v_target
-			       + (int32_t)cfg->tau_ms * (v_target - v_prev) / dt;
-			v_prev = v_target;
 
 			/* The climbing floor.  "Keeping up" is half the
 			 * commanded speed: that catches a mechanism that is
@@ -455,12 +503,116 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 				}
 			}
 
-			duty = v_ff / (int32_t)cfg->ff_div
-			       + ev / (int32_t)cfg->kp_div;
+			if (cfg->pid_ki) {
+			/* THE STOCK INNER LOOP -- stock EA9 1.8.0 FUN_00008fc8
+			 * + FUN_00008bfc, with the real constants read out of
+			 * the stock image's .data at 0x9E94 (Kp 500, Ki 150,
+			 * Kd 300, duty ceiling 1280, floor 200).
+			 *
+			 * The staircase is a SPEED COMMAND, not a duty: rungs
+			 * 50/100/250 are counts per stock tick, the stock tick
+			 * being 10 ms (the 800 top rung matches the measured
+			 * 25 counts/ms cruise).  The velocity error -- command
+			 * minus the position actually covered this control
+			 * step -- feeds a VELOCITY-FORM PID whose output is an
+			 * accumulator: duty RAMPS, it does not jump.  That ramp
+			 * is what breaks stiction quickly and then cruises, and
+			 * it is the architecture the direct staircase lacked.
+			 *
+			 * Our control step is SERVO_STEP_MS (5 ms), half the
+			 * stock's tick, so the rung values are halved into
+			 * counts-per-our-tick and the increments divided by 2
+			 * -- the same ramp rate as the stock's per 10 ms. */
+				int32_t a = err < 0 ? -err : err;
+				int32_t v_cmd;
+				int32_t v_act;
+				int32_t v_err;
+				int32_t dv;
+				int32_t dd;
+				int32_t inc;
+
+				if (a < 100) {
+					v_cmd = a / 2;
+				} else if (a < 300) {
+					v_cmd = 50;
+				} else if (a < 600) {
+					v_cmd = 100;
+				} else {
+					v_cmd = 250;
+				}
+				if (err < 0) {
+					v_cmd = -v_cmd;
+				}
+				/* the rungs are counts per the stock's 10 ms
+				 * tick; v_act below is counts per OUR 5 ms
+				 * step.  Convert the command to the same
+				 * per-step scale or the PID reads the error
+				 * half as large as it is and never saturates
+				 * (the 1e2c7a duty-ceiling mystery). */
+				v_cmd = v_cmd * SERVO_STEP_MS / 10;
+
+				/* actual travel this step, in counts/step --
+				 * the same scale as v_cmd above.  The
+				 * (pos - pos_ctl)*1000/dt form reads 3-5x
+				 * high when the poll jitter shrinks dt, and
+				 * the integral then settles the duty at a
+				 * crawl (trail 54f702: duty never left
+				 * -768).  No division, no noise.  A single
+				 * step's travel is 0-5 counts at crawl, so
+				 * the raw delta is mostly quantisation; the
+				 * EMA (time constant ~20 ms, the stock's
+				 * frame clock) is what the gains expect. */
+				v_act = pos - pos_ctl;
+				v_actf += (v_act - v_actf) / 4;
+				v_err = v_cmd - v_actf;
+
+				dv  = v_err - u_ve1;
+				dd  = v_err - 2 * u_ve1 + u_ve2;
+				inc = cfg->pid_kp * dv + cfg->pid_ki * v_err
+				      + cfg->pid_kd * dd;
+				u_pid += inc / 2;
+				u_ve2 = u_ve1;
+				u_ve1 = v_err;
+
+				/* the stock's two clamps: never below the floor
+				 * while nonzero, never past the ceiling */
+				if (0 < u_pid && u_pid < cfg->pid_dfloor) {
+					u_pid = cfg->pid_dfloor;
+				}
+				if (-cfg->pid_dfloor < u_pid && u_pid < 0) {
+					u_pid = -cfg->pid_dfloor;
+				}
+				u_pid = clamp32(u_pid, -(int32_t)cfg->duty_max,
+				                (int32_t)cfg->duty_max);
+				duty = u_pid;
+			} else {
+				/* THE DIRECT STAIRCASE -- the pre-recovery
+				 * fallback, what the host tests were tuned
+				 * against.  Rungs scaled by stair_scale,
+				 * damped by kv_div.  Selected by pid_ki == 0. */
+				int32_t a = err < 0 ? -err : err;
+				int32_t sc = (int32_t)cfg->stair_scale;
+				int32_t s2;
+
+				if (a < 100) {
+					s2 = a / 2;
+				} else if (a < 300) {
+					s2 = 50;
+				} else if (a < 600) {
+					s2 = 100;
+				} else {
+					s2 = 250;
+				}
+				s2 = s2 * sc / 100;
+				duty = (err < 0 ? -s2 : s2)
+				       - (cfg->kv_div > 0
+				          ? v_meas / (int32_t)cfg->kv_div : 0);
+			}
+
 			if (v_target > 0) {
-				duty += (int32_t)cfg->ff_offset + boost;
+				duty += boost;
 			} else if (v_target < 0) {
-				duty -= (int32_t)cfg->ff_offset + boost;
+				duty -= boost;
 			}
 
 			duty = clamp32(duty, -(int32_t)cfg->duty_max,
@@ -493,6 +645,22 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 				out->duty_peak = (uint16_t)mag;
 			}
 
+			/* The per-step trace: alternating (duty, v_meas),
+			 * signed.  This is what tells an oscillating duty
+			 * (peak looks healthy, average collapsed) apart from
+			 * a saturated duty the mechanism cannot follow. */
+			if (out->trace_n < SERVO_TRACE_N
+			    && (out->trace_n == 0
+			        || (uint32_t)(now - t_trace) >= SERVO_TRACE_MS)) {
+				uint8_t idx = out->trace_n;
+
+				t_trace = now;
+				out->trace[idx] =
+				        (idx & 1) ? (uint16_t)v_meas
+				                  : (uint16_t)duty;
+				out->trace_n = (uint8_t)(idx + 1);
+			}
+
 			if (!cfg->dry) {
 				motor_drive((int16_t)duty);
 			}
@@ -523,6 +691,128 @@ void servo_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			motor_release();
 		} else {
 			motor_brake();
+		}
+
+		/* A CUT LEG CARRIES MOMENTUM.  The trail measured 60..445 counts
+		 * of drift within 150 ms of an aborted move (the body's Scan/
+		 * Drive/Stop takeover), and the body corrects against the
+		 * drifted position -- that feedback is the shot-to-shot front/
+		 * back alternation.  So an aborted leg does not let go: it
+		 * holds the stopped position actively until the creep dies or
+		 * the body asks for something new. */
+		/* A CUT LEG CARRIES MOMENTUM.  The trail measured 60..445 counts
+		 * of drift within 150 ms of an aborted move (the body's Scan/
+		 * Drive/Stop takeover), and the body corrects against the
+		 * drifted position -- that feedback is the shot-to-shot front/
+		 * back alternation.  The fixed 120 ms hold was NOT enough on
+		 * the 35 mm's heavy front group: the trail still showed 413
+		 * counts of drift in the relax window after it.  So: hold,
+		 * answering the body through the pump hook the whole time (the
+		 * old 120 ms bound existed only because the hold blocked the
+		 * frame replies -- pumping removes that), until the mechanism
+		 * has stood still for 60 ms.  Bounded at 600 ms so a dead
+		 * encoder or a fight with the spring cannot hang the leg. */
+		if (out->outcome == SERVO_ABORTED) {
+			int32_t  ref  = abs_encoder_track();
+			uint32_t t_h  = millis();
+			uint32_t t_mv = t_h;
+			/* TOTAL SETTLE BUDGET.  A stalled mechanism whose
+			 * deviation stays past the noise band refreshes t_mv
+			 * forever (the review's finding), so every loop here
+			 * answers to one deadline, not only to its own
+			 * stillness test -- full duty into a stall cannot
+			 * outlast this. */
+			uint32_t t_settle = t_h;
+
+			while ((uint32_t)(millis() - t_h) < 600u
+			       && (uint32_t)(millis() - t_mv) < 60u
+			       && (uint32_t)(millis() - t_settle) < 1500u) {
+				int32_t p = abs_encoder_track();
+
+				if (p > ref + cfg->noise
+				    || p < ref - cfg->noise) {
+					t_mv = millis();   /* still moving */
+				}
+				if (cfg->pump) {
+					cfg->pump(p);
+				}
+				/* ~10 counts of error per duty unit, capped at
+				 * the move's own duty_max.  ref stays FIXED:
+				 * chasing the position would zero the effort
+				 * exactly while the momentum is running. */
+				{
+					int32_t u = (ref - p) * 10;
+
+					u = clamp32(u, -(int32_t)cfg->duty_max,
+					            (int32_t)cfg->duty_max);
+					motor_drive((int16_t)u);
+				}
+			}
+			motor_drive(0);
+			if (!cfg->end_release) {
+				motor_brake();
+			}
+			/* THE ABORT CREEP CHECK -- the OK path's, adapted.
+			 * The trail (e84b80) showed the hold above exiting
+			 * "still" and the mechanism then creeping ~300 counts
+			 * before the next command: released from the P-hold
+			 * the mechanism seeks its own resting point.  So
+			 * verify, and if it moved beyond the noise band, hold
+			 * again from the NEW position -- up to 4 rounds, each
+			 * ending in 60 ms of stillness. */
+			{
+				uint8_t round;
+
+				for (round = 0; round < 4; round++) {
+					int32_t  pre = abs_encoder_track();
+					uint32_t t_ver = millis();
+					int32_t  q;
+					uint32_t now2;
+
+					do {
+						q = abs_encoder_track();
+						if (cfg->pump) {
+							cfg->pump(q);
+						}
+						now2 = millis();
+					} while ((uint32_t)(now2 - t_ver) < 30u);
+
+					if (q <= pre + cfg->noise
+					    && q >= pre - cfg->noise) {
+						break;
+					}
+					ref  = q;
+					t_h  = millis();
+					t_mv = t_h;
+					while ((uint32_t)(millis() - t_h) < 600u
+					       && (uint32_t)(millis() - t_mv)
+					          < 60u
+					       && (uint32_t)(millis() - t_settle)
+					          < 1500u) {
+						int32_t p = abs_encoder_track();
+
+						if (p > ref + cfg->noise
+						    || p < ref - cfg->noise) {
+							t_mv = millis();
+						}
+						if (cfg->pump) {
+							cfg->pump(p);
+						}
+						{
+							int32_t u = (ref - p) * 10;
+
+							u = clamp32(u,
+							    -(int32_t)cfg->duty_max,
+							    (int32_t)cfg->duty_max);
+							motor_drive((int16_t)u);
+						}
+					}
+					motor_drive(0);
+					if (!cfg->end_release) {
+						motor_brake();
+					}
+				}
+			}
 		}
 	}
 

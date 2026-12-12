@@ -5,7 +5,8 @@
  * quantized by the body's internal table and can only be found on the
  * camera.  This module sweeps one candidate value per boot across a
  * fixed 10 s scoring window, keeps the best, and journals the winner
- * per focal length (cfg.h CFG_TYPE_CAL / CFG_TYPE_CALRES).
+ * per dial slot (cfg.h CFG_TYPE_CAL / CFG_TYPE_CALRES, keyed by the
+ * slot's select_av).
  *
  * THE GESTURE: dial f/32 (EM_CAL_AV) and take one picture -- after
  * having shot normally on the lens's preset, so the sweep binds to the
@@ -39,7 +40,7 @@ void lens_cal_boot(void);
 int lens_cal_entry(uint16_t av);
 
 /* The type 0 value to serve for `focal_mm`, or 0 for "use the table". */
-uint16_t lens_cal_effective_type0(uint16_t focal_mm);
+uint16_t lens_cal_effective_type0(uint16_t key);
 
 /* The scoring window, fed by emount.c beside its existing record
  * accounting.  Absolute mode-0 targets only (0x7FFF never reaches here);

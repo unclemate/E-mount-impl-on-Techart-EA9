@@ -118,13 +118,13 @@ def auto_xpd(focal):
 # to focal / 10, on the nearest third stop.  f/32 (0x1A00) is not a preset:
 # it is the exit-pupil calibration entry gesture (src/lens_cal.h).
 LENS_FOCALS = (14, 15, 18, 21, 24, 25, 28, 32, 35, 40, 45, 50, 56, 60, 75, 85,
-               90, 100, 110, 135, 140, 160, 180, 200, 220, 250, 280)
+               90, 100, 105, 135, 140, 160, 180, 200, 220, 250, 280)
 
 # Focals whose dial stop is NOT the nearest third stop of focal / 10: the
 # dial only offers the standard third-stop series, and these common M
 # focal lengths claim a stop whose x10 neighbour does not exist as a lens.
 # Values are the dial's f-number (f/7.1 serves the 75 mm, and so on).
-STOP_OVERRIDE = {15: 1.6, 21: 2.0, 24: 2.2, 60: 6.3, 75: 7.1, 85: 8.0, 135: 13.0}
+STOP_OVERRIDE = {15: 1.6, 21: 2.0, 24: 2.2, 60: 6.3, 75: 7.1, 85: 8.0, 105: 11.0, 135: 13.0}
 
 # Hardware-calibrated type 0 values, overriding auto_xpd for these focals.
 TYPE0_OVERRIDE = {35: 650}

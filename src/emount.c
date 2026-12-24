@@ -1349,6 +1349,12 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		if (lens_changed || lens_hw_toggle || lens_cal_restart) {
 			em_restart_due = 1;
 		}
+		/* THE CAPTURE ENDED AWAY FROM WIDE OPEN: the body's aperture
+		 * setting sits below the declared max -- arm the ring's
+		 * return (main.c, aperture_reset). */
+		if (em_aperture_req != EM_APERTURE_MAX) {
+			em_ap_reset_due = 1;
+		}
 		if (rx[1] >= 11u && rx[6] == 0x00u && rx[7] == 0x00u) {
 		} else if (rx[1] >= 11u && rx[6] == 0xFFu && rx[7] == 0x7Fu) {
 			em_status05_len = EA9_LEN_05;

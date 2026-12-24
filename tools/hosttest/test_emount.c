@@ -1746,23 +1746,24 @@ int main(void)
 				fail("at rest pl[20..21] %u pl[2..3] %u, want 5040 5000",
 				     POS(0x1A), POS(0x08));
 			}
-			/* Running: both fields are the fresh position -- no
-			 * forecast term in pl[2..3]. */
+			/* Running: pl[20..21] is the fresh position, and
+			 * pl[2..3] = POS_A leads it by the forecast term
+			 * (84b923b restored A = now + forecast06). */
 			em_set_motor(1);
 			host_frame_sync();
 			em_sample_position(5050);
 			em_set_focus_position(5050, 5300);
 			before = sent_n; em_poll(); f = sent[before + 1];
-			if (POS(0x1A) != 5050 || POS(0x08) != 5050) {
-				fail("running pl[20..21] %u pl[2..3] %u, want 5050 5050",
+			if (POS(0x1A) != 5050 || POS(0x08) != 5112) {
+				fail("running pl[20..21] %u pl[2..3] %u, want 5050 5112",
 				     POS(0x1A), POS(0x08));
 			}
 			host_frame_sync();
 			em_sample_position(5090);
 			em_set_focus_position(5090, 5100);
 			before = sent_n; em_poll(); f = sent[before + 1];
-			if (POS(0x08) != 5090) {
-				fail("running pl[2..3] %u, want the fresh 5090",
+			if (POS(0x08) != 5100) {
+				fail("running pl[2..3] %u, want the forecast clamped at the target 5100",
 				     POS(0x08));
 			}
 			/* The position is clamped into the advertised travel. */

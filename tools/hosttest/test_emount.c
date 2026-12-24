@@ -2135,8 +2135,9 @@ int main(void)
 		}
 
 		/* pl[17..19]: the aperture ring at A, all zero as in the
-		 * template -- em_ap_manual is gone, nothing ever reports the
-		 * ring elsewhere. */
+		 * template.  This suite never runs aperture_reset (main.c),
+		 * so nothing here reports the ring; em_ap_manual's bytes are
+		 * checked in the 0x05 section above. */
 		if (em_msg_05[0x17] || em_msg_05[0x18] || em_msg_05[0x19]) {
 			fail("the template's aperture ring is not at A");
 		}

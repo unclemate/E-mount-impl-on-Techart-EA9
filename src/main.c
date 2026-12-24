@@ -211,7 +211,18 @@ static void aperture_reset(void)
 	if (em_m03_aperture == EM_CAL_AV
 	    || em_m03_aperture == EM_HW_SWITCH_AV
 	    || em_m03_aperture == EM_INF_SWITCH_AV) {
-		return;         /* a gesture code: neither a pull nor a completion */
+		if (g_ap_manual) {
+			/* A pull started before the dial reached the gesture:
+			 * release the ring -- holding it across a gesture
+			 * would either pin a non-adopting body at max past
+			 * its one-second budget or hand an adopting body the
+			 * sync that clears the mode it just armed -- but do
+			 * not complete the reset: a later non-gesture ask
+			 * starts a fresh, capped pull. */
+			em_ap_manual(0);
+			g_ap_manual = 0;
+		}
+		return;
 	}
 	if (em_m03_aperture > EM_APERTURE_MAX
 	    && (!g_ap_manual

@@ -1016,6 +1016,26 @@ int main(void)
 				fail("0x28 pl[9..10] is %u, expected 0", got);
 			}
 		}
+		/* pl[17..19]: the aperture ring, "set manually" -- 2.4's
+		 * return-to-wide-open channel.  The template holds the ring
+		 * at A, all zero; em_ap_manual(1) reports it at
+		 * EM_APERTURE_MAX (f/1.0) with the manual bit set, and
+		 * em_ap_manual(0) puts it back at A. */
+		if (em_msg_05[0x17] || em_msg_05[0x18] || em_msg_05[0x19]) {
+			fail("the template's aperture ring is not at A");
+		}
+		em_ap_manual(1);
+		if (em_msg_05[0x17] != (EM_APERTURE_MAX & 0xFFu)
+		    || em_msg_05[0x18] != (EM_APERTURE_MAX >> 8)
+		    || em_msg_05[0x19] != 0x01) {
+			fail("ring at f/1.0 sent %02x %02x %02x",
+			     em_msg_05[0x17], em_msg_05[0x18], em_msg_05[0x19]);
+		}
+		em_ap_manual(0);
+		if (em_msg_05[0x17] || em_msg_05[0x18] || em_msg_05[0x19]) {
+			fail("ring back at A sent %02x %02x %02x",
+			     em_msg_05[0x17], em_msg_05[0x18], em_msg_05[0x19]);
+		}
 
 		/* The descriptor block: f/1.0 wide open, f/32 the minimum
 		 * (emount.h -- the dial's whole range is the selection

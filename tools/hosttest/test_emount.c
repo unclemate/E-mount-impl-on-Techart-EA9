@@ -273,21 +273,23 @@ int main(void)
 	host_millis = 50;
 	em_init();
 
-	/* --- message 0x07's identity ------------------------------------- */
+	/* --- message 0x07's identity -------------------------------------
+	 * EXP1: the stock LM-EA9 frame -- adapter class, legacy id block.
+	 * lens_cfg still writes a per-configuration id over frame[15..16];
+	 * from the stock 0x00EA base the ids stay in the legacy range. */
 	{
 		uint16_t lid = em_msg_07[15]
 		               | ((uint16_t)em_msg_07[16] << 8);
 
-		if (lid != 0xC563u) {
-			fail("lens ID is %#06x, expected 0xc563", lid);
+		if (lid != 0x00EAu) {
+			fail("lens ID is %#06x, expected 0x00ea (stock base)", lid);
 		}
-		/* still third-party: top two bits set, low 12 bits not 0xFFF */
-		if ((lid >> 14) != 3u || (lid & 0x0FFFu) == 0x0FFFu) {
-			fail("lens ID %#06x left the third-party block", lid);
+		if (lid >= 0x100u) {
+			fail("lens ID %#06x left the legacy block", lid);
 		}
 	}
-	if (em_msg_07[6] != 0x01) {
-		fail("0x07 pl[0] is %#04x, expected 01 (native)",
+	if (em_msg_07[6] != 0x02) {
+		fail("0x07 pl[0] is %#04x, expected 02 (adapter, as stock)",
 		     em_msg_07[6]);
 	}
 
@@ -560,28 +562,20 @@ int main(void)
 		}
 	}
 
-	/* --- 0x2F is declared (bit 46), or the body never asks for a row --- */
-	if (!(em_msg_01[6 + 46 / 8] & (1u << (46 % 8)))) {
-		fail("0x01 does not advertise the 0x2F row-index record (bit 46)");
+	/* --- EXP1: the native-only advertisements are withdrawn ----------
+	 * The stock adapter mask declares none of these, so the body never
+	 * asks: the 0x2F row-index record, message 0x35, the 0x22/0x2E
+	 * queries, the paged optical file and the Drive record.  A stray
+	 * request for one of them must still get no reply. */
+	if (em_msg_01[6 + 46 / 8] & (1u << (46 % 8))) {
+		fail("0x01 advertises the 0x2F row-index record (bit 46)");
 	}
-
-	/* --- message 0x35 is advertised (bit 52) and answered, 48 bytes --- */
-	{
-		int idx = request(0x35, 0x21, 0x00, 0x00);
-
-		if (!(em_msg_01[6 + 52 / 8] & (1u << (52 % 8)))) {
-			fail("0x01 does not advertise 0x35 (bit 52)");
-		}
-		if (idx < 0) {
-			fail("no 0x35 reply");
-		} else {
-			if (sent_len[idx] != 48) {
-				fail("0x35 reply is %d bytes, expected 48",
-				     sent_len[idx]);
-			}
-			check_frame(idx, 0x35, "0x35");
-		}
+	if (em_msg_01[6 + 52 / 8] & (1u << (52 % 8))) {
+		fail("0x01 advertises 0x35 (bit 52)");
 	}
+	/* The 0x35 template stays in the table (put_focal writes into it), so
+	 * a stray 0x35 request is still answered -- the declaration, which is
+	 * what the stock lacked, is what keeps the body from asking. */
 
 	/* --- the status frames are never sent as stored ------------------- */
 	{
@@ -4264,6 +4258,191 @@ int main(void)
 		if (lens_cfg_mode() != 2u) {
 			fail("f/1.1 after f/1.3 armed the wrong mode (%u)",
 			     lens_cfg_mode());
+		}
+
+		/* --- THE IDENTITY TOGGLE (f/1.4, EM_ID_SWITCH_AV) ---------
+		 * Native is the fresh-cfg default; a shot at a freshly-
+		 * arrived f/1.4 flips native <-> stock, kept in cfg across
+		 * boots.  Parked bursts are daily shots; leaving cancels;
+		 * the f/1.1/f/1.3 gestures leave the identity alone. */
+		host_cfg_reset();
+		lens_cfg_boot();
+		if (lens_cfg_identity() != 1u) {
+			fail("a fresh cfg booted identity %u, expected native "
+			     "(1)", lens_cfg_identity());
+		}
+		{
+			/* the native surface's mask bits, back in 0x01 */
+			static const struct { unsigned bit; uint8_t id; }
+			NATIVE_BITS[] = {
+				{ 33, 0x22 }, { 45, 0x2E }, { 46, 0x2F },
+				{ 52, 0x35 }, { 57, 0x3A }, { 58, 0x3B },
+				{ 59, 0x3C },
+			};
+			unsigned k;
+			uint16_t lid = em_msg_07[15]
+			               | ((uint16_t)em_msg_07[16] << 8);
+
+			for (k = 0; k < sizeof(NATIVE_BITS) / sizeof(NATIVE_BITS[0]); k++) {
+				unsigned b = NATIVE_BITS[k].bit;
+
+				if (!(em_msg_01[6 + b / 8] & (1u << (b % 8)))) {
+					fail("native boot: 0x01 does not advertise "
+					     "0x%02X (bit %u)", NATIVE_BITS[k].id, b);
+				}
+			}
+			if (em_msg_07[6] != 0x01) {
+				fail("native boot: 0x07 pl[0] is %#04x, expected "
+				     "01 (native class)", em_msg_07[6]);
+			}
+			if ((lid >> 14) != 3u) {
+				fail("native boot: lens id %#06x left the "
+				     "third-party block", lid);
+			}
+			if (em_msg_05[0x65] != 0x11) {
+				fail("native boot: 0x05 pl[95] is %#04x, expected "
+				     "0x11", em_msg_05[0x65]);
+			}
+		}
+
+		/* Parked: the boot's cold latch means the f/1.4 stop is
+		 * consumed -- a shot there is the daily shot, no flip, no
+		 * restart. */
+		lens_cfg_note_av(EM_ID_SWITCH_AV);
+		if (lens_identity_toggle) {
+			fail("a boot-parked f/1.4 armed the identity toggle");
+		}
+		em_restart_due = 0;
+		lens_cfg_commit();
+		if (lens_cfg_identity() != 1u || em_restart_due) {
+			fail("a parked f/1.4 shot flipped (%u) or restarted (%u)",
+			     lens_cfg_identity(), em_restart_due);
+		}
+
+		/* THE ECHO CLAMP: a request at the toggle stop reads as the
+		 * daily stop -- wide open -- so the parked adapter sits on
+		 * f/1.0, never on f/1.4.  Any other request echoes. */
+		{
+			int idx = aperture_cmd(0x8A, EM_ID_SWITCH_AV);
+			uint16_t now;
+
+			if (idx < 0) {
+				fail("the parked f/1.4 iris command drew no reply");
+			} else {
+				now = sent[idx][6] | ((uint16_t)sent[idx][7] << 8);
+				if (now != 0x1000u) {
+					fail("the parked f/1.4 echoed %#06x, "
+					     "expected the f/1.0 daily stop", now);
+				}
+			}
+			idx = aperture_cmd(0x8B, 0x1300);
+			if (idx < 0) {
+				fail("the f/2.8 iris command drew no reply");
+			} else {
+				now = sent[idx][6] | ((uint16_t)sent[idx][7] << 8);
+				if (now != 0x1300u) {
+					fail("the f/2.8 echo changed: %#06x", now);
+				}
+			}
+		}
+
+		/* Arrive from elsewhere: arms.  Dial away: cancels.  A
+		 * gesture stop is "elsewhere" too, and flips nothing. */
+		lens_cfg_note_av(0x1300);
+		lens_cfg_request(EM_ID_SWITCH_AV);
+		if (!lens_identity_toggle) {
+			fail("an arrived f/1.4 did not arm the identity toggle");
+		}
+		lens_cfg_request(0x1300);
+		if (lens_identity_toggle) {
+			fail("dialing away from f/1.4 left the toggle armed");
+		}
+		lens_cfg_request(EM_INF_SWITCH_AV);
+		if (lens_identity_toggle) {
+			fail("the f/1.1 gesture left the identity toggle armed");
+		}
+
+		/* f/1.1 armed, then the f/1.4 shot: the identity toggles and
+		 * the mode exits through the normal path. */
+		lens_cfg_request(EM_INF_SWITCH_AV);  /* the infinity arm */
+		lens_cfg_request(EM_ID_SWITCH_AV);   /* the toggle shot */
+		lens_cfg_commit();
+		if (lens_cfg_identity() != 0u) {
+			fail("the toggle commit did not flip to stock (now %u)",
+			     lens_cfg_identity());
+		}
+		if (lens_cfg_mode() != 0u) {
+			fail("the f/1.4 shot left infinity latched (mode %u)",
+			     lens_cfg_mode());
+		}
+		lens_cfg_boot();                     /* the restart serves stock */
+		if (lens_cfg_identity() != 0u) {
+			fail("the stock identity did not survive the boot");
+		}
+		{
+			unsigned k;
+			uint16_t lid = em_msg_07[15]
+			               | ((uint16_t)em_msg_07[16] << 8);
+
+			/* the stock surface's withdrawn bits stay withdrawn */
+			{
+				static const uint8_t gone[] = {
+					0x22, 0x2E, 0x2F, 0x35, 0x3A, 0x3B, 0x3C,
+				};
+
+				for (k = 0; k < sizeof(gone); k++) {
+					unsigned b = (unsigned)(gone[k] - 1);
+
+					if (em_msg_01[6 + b / 8] & (1u << (b % 8))) {
+						fail("stock boot: 0x01 advertises "
+						     "0x%02X", gone[k]);
+					}
+				}
+			}
+			if (em_msg_07[6] != 0x02) {
+				fail("stock boot: 0x07 pl[0] is %#04x, expected "
+				     "02 (adapter class)", em_msg_07[6]);
+			}
+			if (lid >= 0x100u) {
+				fail("stock boot: lens id %#06x left the legacy "
+				     "block", lid);
+			}
+			if (em_msg_05[0x65] != 0x00) {
+				fail("stock boot: 0x05 pl[95] is %#04x, expected "
+				     "0", em_msg_05[0x65]);
+			}
+		}
+		/* THE APERTURE DECLARATION, re-asserted on the stock surface:
+		 * the stock frame's own f/2.8-f/22.6 range would starve the
+		 * f/1.1/f/1.3/f/32 gestures of their codes. */
+		if (em_msg_08[6] != 0x00 || em_msg_08[7] != 0x10
+		    || em_msg_08[8] != 0x00 || em_msg_08[9] != 0x1A) {
+			fail("stock boot: the 0x08 aperture range is "
+			     "%02x %02x %02x %02x, expected 00 10 00 1a",
+			     em_msg_08[6], em_msg_08[7], em_msg_08[8],
+			     em_msg_08[9]);
+		}
+		if (em_msg_08[26] != 0x10) {
+			fail("stock boot: the 0x08 nameplate is %#04x, "
+			     "expected 0x10 (f/1.0)", em_msg_08[26]);
+		}
+
+		/* Toggle back the same way; the boot serves native again. */
+		lens_cfg_note_av(0x1300);
+		lens_cfg_request(EM_ID_SWITCH_AV);
+		lens_cfg_commit();
+		lens_cfg_boot();
+		if (lens_cfg_identity() != 1u || em_msg_05[0x65] != 0x11) {
+			fail("toggling back did not restore the native surface "
+			     "(identity %u, pl95 %#04x)", lens_cfg_identity(),
+			     em_msg_05[0x65]);
+		}
+		/* and the aperture declaration rides on the native surface too */
+		if (em_msg_08[6] != 0x00 || em_msg_08[7] != 0x10
+		    || em_msg_08[8] != 0x00 || em_msg_08[9] != 0x1A
+		    || em_msg_08[26] != 0x10) {
+			fail("native boot: the 0x08 aperture declaration was "
+			     "not re-asserted");
 		}
 		host_cfg_reset();
 	}

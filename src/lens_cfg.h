@@ -65,9 +65,26 @@ void lens_cfg_apply(uint8_t idx);
  * commits and restarts the lens (main.c, lens_restart). */
 uint8_t lens_cfg_macro(void);   /* any manual mode (near or infinity) is latched */
 uint8_t lens_cfg_mode(void);    /* 0 none, 1 macro/near, 2 infinity */
+uint8_t lens_cfg_identity(void); /* 1 native (2.11.0 surface), 0 stock */
 void lens_cfg_request(uint16_t av);
 void lens_cfg_commit(void);
 extern volatile uint8_t lens_changed;
 extern volatile uint8_t lens_hw_toggle;
+extern volatile uint8_t lens_identity_toggle;
+
+/* THE IDENTITY TOGGLE (f/1.4, EM_ID_SWITCH_AV).  A shot at a FRESHLY
+ * ARRIVED f/1.4 flips the served identity surface -- native <-> stock,
+ * cfg-kept across power cycles, restart on flip -- and selects no lens
+ * entry (the 14 mm preset under this code is shadowed).  Arrival means
+ * the ring was seen at another stop earlier this power session: a burst
+ * with the ring parked at f/1.4 is an ordinary daily shot, no flip, no
+ * restart; leaving f/1.4 cancels an armed toggle and re-arms the next
+ * arrival.  lens_cfg_note_av feeds the latch from every iris channel --
+ * message 0x1B goes through lens_cfg_request, message 0x03 pl[5..6]
+ * arrives here directly (bodies like the A7M3 report the dial only
+ * there, as they already do for the f/32 calibration entry).
+ * lens_identity_toggle: armed, commits at the capture end like
+ * lens_hw_toggle. */
+void lens_cfg_note_av(uint16_t av);
 
 #endif

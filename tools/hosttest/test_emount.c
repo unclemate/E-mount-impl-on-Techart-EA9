@@ -4444,6 +4444,93 @@ int main(void)
 			fail("native boot: the 0x08 aperture declaration was "
 			     "not re-asserted");
 		}
+
+		/* --- THE HOST'S PER-GESTURE SWITCHES (HW bits 11-13) -------
+		 * A set bit disables that gesture; absent = all enabled. */
+		host_cfg_reset();
+		cfg_write(CFG_TYPE_HW, 2u | HW_GESTURE_INF_OFF
+		          | HW_GESTURE_MACRO_OFF | HW_GESTURE_IDENTITY_OFF);
+		lens_cfg_boot();
+		if (lens_cfg_macro_enabled() || lens_cfg_infinity_enabled()
+		    || lens_cfg_identity_enabled()) {
+			fail("all three switch bits set: gestures still enabled");
+		}
+		lens_cfg_request(EM_HW_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_macro() || lens_cfg_mode() != 0u) {
+			fail("f/1.3 gesture ran while disabled (mode %u)",
+			     lens_cfg_mode());
+		}
+		lens_cfg_request(EM_INF_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_macro() || lens_cfg_mode() != 0u) {
+			fail("f/1.1 gesture ran while disabled (mode %u)",
+			     lens_cfg_mode());
+		}
+		/* identity off: f/1.4 does not flip and selects the 14 mm
+		 * preset again instead of being shadowed */
+		lens_cfg_note_av(0x1300);
+		lens_cfg_request(EM_ID_SWITCH_AV);
+		if (lens_identity_toggle) {
+			fail("identity toggle armed while disabled");
+		}
+		lens_cfg_commit();
+		lens_cfg_boot();
+		if (lens_cfg_identity() != 1u) {
+			fail("identity flipped while disabled (now %u)",
+			     lens_cfg_identity());
+		}
+		if (em_focal_mm10 != 140u) {
+			fail("f/1.4 with the toggle off selected focal %u, "
+			     "expected the 14 mm preset (140)", em_focal_mm10);
+		}
+		/* the echo clamp is part of the toggle: off, f/1.4 echoes */
+		{
+			int idx = aperture_cmd(0x8A, EM_ID_SWITCH_AV);
+			uint16_t now;
+
+			if (idx < 0) {
+				fail("the f/1.4 iris command drew no reply");
+			} else {
+				now = sent[idx][6] | ((uint16_t)sent[idx][7] << 8);
+				if (now != EM_ID_SWITCH_AV) {
+					fail("disabled toggle: f/1.4 echoed %#06x, "
+					     "expected %#06x", now,
+					     EM_ID_SWITCH_AV);
+				}
+			}
+		}
+		/* only one switch off: the others still fire, and the
+		 * firmware's HW writes keep the disable bits */
+		host_cfg_reset();
+		cfg_write(CFG_TYPE_HW, 2u | HW_GESTURE_MACRO_OFF);
+		lens_cfg_boot();
+		if (lens_cfg_macro_enabled() || !lens_cfg_infinity_enabled()
+		    || !lens_cfg_identity_enabled()) {
+			fail("per-gesture switches not read individually");
+		}
+		lens_cfg_request(EM_INF_SWITCH_AV);
+		lens_cfg_commit();
+		if (lens_cfg_mode() != 2u) {
+			fail("disabled macro bit blocked the infinity gesture "
+			     "(mode %u)", lens_cfg_mode());
+		}
+		{
+			uint32_t hw;
+			if (!cfg_read(CFG_TYPE_HW, &hw)
+			    || !(hw & HW_GESTURE_MACRO_OFF)) {
+				fail("the commit dropped the disable bit "
+				     "(hw=%#x)", (unsigned)hw);
+			}
+		}
+		/* a disabled gesture cannot stay latched from an old row */
+		host_cfg_reset();
+		cfg_write(CFG_TYPE_HW, 2u | 0x200u | HW_GESTURE_MACRO_OFF);
+		lens_cfg_boot();
+		if (lens_cfg_mode() != 0u) {
+			fail("a stale macro latch survived a disabled switch");
+		}
+
 		host_cfg_reset();
 	}
 

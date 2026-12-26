@@ -33,9 +33,19 @@
 
 /* The hardware version the user chose, 1 or 2 (lens_cfg.h).  Absent reads
  * as 2.  Bit 8 is the gesture seen latch, bits 9-10 the manual mode (1 =
- * macro/near, 2 = infinity; lens_cfg.c); a host-written row carries the
- * version alone -- all latches clear. */
+ * macro/near, 2 = infinity; lens_cfg.c).  Bits 11-13 are the host-written
+ * per-gesture disable flags (1 = off, absent/0 = enabled):
+ *   bit 11  f/1.1 manual focus (infinity)
+ *   bit 12  f/1.3 manual macro focus
+ *   bit 13  f/1.4 identity toggle (native <-> stock)
+ * A host-written row carries the version and these flags alone -- all
+ * latches clear; the firmware keeps the flags when it rewrites the row. */
 #define CFG_TYPE_HW     CFG_FOURCC('H', 'W', 'V', '2')
+#define HW_GESTURE_INF_OFF       (1u << 11)
+#define HW_GESTURE_MACRO_OFF     (1u << 12)
+#define HW_GESTURE_IDENTITY_OFF  (1u << 13)
+#define HW_GESTURE_OFF_MASK      (HW_GESTURE_INF_OFF | HW_GESTURE_MACRO_OFF \
+                                  | HW_GESTURE_IDENTITY_OFF)
 
 /* The exit-pupil sweep in flight (lens_cal.h): v1 packs the sweep state,
  * v2 the best score so far. */

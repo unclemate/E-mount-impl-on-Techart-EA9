@@ -303,7 +303,14 @@ void em_identity_apply(uint8_t native)
 	for (i = 0; i < EA9_LEN_08; i++) {
 		em_msg_08[i] = s08[i];
 	}
-	em_msg_05[EM05_PL95_FRAME] = native ? EM05_PL95_NATIVE : EM05_PL95;
+	/* pl[95] = 0x11 on BOTH surfaces.  The stock adapter's own value is 0
+	 * -- "no aperture" -- and under the stock surface the A7M3 ignores
+	 * the pl[17..19] f/1.0 claim the wide-open return makes, so the body
+	 * stayed at the parked toggle stop (hardware, 2026-12-26).  0x11 is
+	 * what Sony's zooms and the Yongnuo send; with it the claim adopts.
+	 * The stock-frame copy still carries the stock's own byte and is
+	 * overwritten here, so a future change is one line. */
+	em_msg_05[EM05_PL95_FRAME] = EM05_PL95_NATIVE;
 	/* The aperture declaration, re-asserted on both surfaces. */
 	em_msg_08[6]  = EM_LO(EM_APERTURE_MAX);
 	em_msg_08[7]  = EM_HI(EM_APERTURE_MAX);

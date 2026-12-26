@@ -4407,9 +4407,10 @@ int main(void)
 				fail("stock boot: lens id %#06x left the legacy "
 				     "block", lid);
 			}
-			if (em_msg_05[0x65] != 0x00) {
+			if (em_msg_05[0x65] != 0x11) {
 				fail("stock boot: 0x05 pl[95] is %#04x, expected "
-				     "0", em_msg_05[0x65]);
+				     "0x11 (the aperture claim needs the AF-lens "
+				     "marker on both surfaces)", em_msg_05[0x65]);
 			}
 		}
 		/* THE APERTURE DECLARATION, re-asserted on the stock surface:

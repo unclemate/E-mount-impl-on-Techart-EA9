@@ -1346,7 +1346,8 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 				em_restart_due = 1;
 			}
 		}
-		if (lens_changed || lens_hw_toggle || lens_cal_restart) {
+		if (lens_changed || lens_hw_toggle || lens_identity_toggle
+		    || lens_cal_restart) {
 			em_restart_due = 1;
 		}
 		/* THE CAPTURE ENDED AWAY FROM WIDE OPEN: the body's aperture
@@ -1437,6 +1438,9 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		 * gesture the 0x1B does -- bodies like the A7M3 report the
 		 * dial only here */
 		g_cal_seen = (em_m03_aperture == EM_CAL_AV);
+		/* and the same is true of the identity toggle's arrival
+		 * latch (lens_cfg.c): feed it from this channel too */
+		lens_cfg_note_av(em_m03_aperture);
 		if (em_m03_n != 0xFFFFu) {
 			em_m03_n++;
 		}

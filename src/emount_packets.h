@@ -51,4 +51,11 @@ extern uint8_t em_msg_3F[EA9_LEN_3F];
 
 extern const struct ea9_packet ea9_packets[EA9_PACKET_COUNT];
 
+/* Serve one of the two identity surfaces: 1 native (the 2.11.0 identity,
+ * video AF-C), 0 stock (the adapter identity, the body's AF frame display).
+ * Copies the whole 0x01/0x07/0x08 frames and the 0x05 pl[95] byte, then
+ * re-asserts the aperture declaration on the copied descriptor.  Called at
+ * cold boot, before lens_cfg_apply's per-lens patches. */
+void em_identity_apply(uint8_t native);
+
 #endif /* EMOUNT_PACKETS_H */

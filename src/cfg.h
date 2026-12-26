@@ -69,6 +69,15 @@
 /* 1 and *value set if a valid record exists, else 0. */
 int  cfg_read(uint32_t type, uint32_t *value);
 
+/* The identity toggle's boot record (lens_cfg.c): 1 native, 0 stock.
+ * It lives in slot 0 -- the row cfg_slot() refuses to every other type,
+ * whose stale pre-replace HOME value is never read -- under its own type
+ * word, so it costs no row of the 16 and no host record can collide.
+ * Absent reads as 1: a fresh flash serves the native surface. */
+#define CFG_TYPE_IDENTITY CFG_FOURCC('I', 'D', 'E', '1')
+int  cfg_identity_read(void);
+void cfg_identity_write(int native);
+
 /* Erases and rewrites the type's row -- unless it already holds this value,
  * so calling it with an unchanged value costs no erase cycle. */
 void cfg_write(uint32_t type, uint32_t value);

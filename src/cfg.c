@@ -39,6 +39,31 @@ int cfg_read(uint32_t type, uint32_t *value)
 	return 1;
 }
 
+/* The identity toggle's boot record, in slot 0 under its own type word
+ * (cfg.h).  The single-value shape of cfg_read/cfg_write, pointed at the
+ * row every typed accessor refuses: 1 native, 0 stock, absent = native.
+ * Written at the f/1.4 toggle's commit, read at every cold boot. */
+int cfg_identity_read(void)
+{
+	const volatile uint32_t *r = cfgp_row(0u);
+
+	if (r[0] != CFG_TYPE_IDENTITY || r[1] != r[2]) {
+		return 1;
+	}
+	return (int)(r[1] & 1u);
+}
+
+void cfg_identity_write(int native)
+{
+	uint32_t w[3];
+
+	w[0] = CFG_TYPE_IDENTITY;
+	w[1] = native ? 1u : 0u;
+	w[2] = w[1];
+	cfgp_erase(0u);
+	cfgp_write(0u, 0, w, 3);
+}
+
 void cfg_clear(uint32_t type)
 {
 	uint32_t old;

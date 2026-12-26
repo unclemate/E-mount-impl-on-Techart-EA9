@@ -457,6 +457,12 @@ uint16_t em_defocus_scale(void);
                                          * first shot there enters macro mode (lens_cfg.c) */
 #define EM_INF_SWITCH_AV 0x1055u        /* f/1.1: the infinity dial code -- the boot's
                                          * first shot there enters infinity mode */
+#define EM_ID_SWITCH_AV  0x1100u        /* f/1.4: the IDENTITY toggle dial code --
+                                         * a shot there flips native <-> stock and
+                                         * restarts (lens_cfg.c).  The 14 mm preset
+                                         * lives at this code in lens_table.c and is
+                                         * shadowed by the toggle: its slot stays so
+                                         * no persisted lens index shifts. */
 
 /* An aperture value (256 x AV + 4096) as message 0x05's descriptor byte: 1/8
  * stop, 0x08 = f/1.0, rounded to nearest. */

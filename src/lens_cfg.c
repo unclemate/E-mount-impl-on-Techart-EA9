@@ -23,12 +23,22 @@ static uint8_t          g_hw_version = 2;
 static uint8_t          g_mode;         /* 0 none, 1 macro/near, 2 infinity (HW bits 9-10) */
 static uint8_t          g_armed_mode;   /* the gesture code the dial armed */
 static uint8_t          g_hw_seen;      /* the last 0x1B was the switch code */
+static uint8_t          g_identity = 1u; /* 1 native, 0 stock (cfg_identity_read) */
+static uint8_t          g_ring_seen;    /* the dial was seen away from f/1.4 this
+                                         * power session: the arrival edge that
+                                         * arms the identity toggle */
 volatile uint8_t        lens_changed;
 volatile uint8_t        lens_hw_toggle;
+volatile uint8_t        lens_identity_toggle;
 
 uint8_t lens_cfg_hw_version(void)
 {
 	return g_hw_version;
+}
+
+uint8_t lens_cfg_identity(void)
+{
+	return g_identity;
 }
 
 uint8_t lens_cfg_macro(void)
@@ -75,6 +85,11 @@ void lens_cfg_boot(void)
 	 * would die there, and every shot at the gesture would re-arm once
 	 * more. */
 	g_mode = 0;
+	/* A boot IS a power cut: the arrival latch and an armed toggle are
+	 * RAM state and start cold (on the host this is what makes repeated
+	 * lens_cfg_boot calls behave like repeated power cycles). */
+	g_ring_seen          = 0;
+	lens_identity_toggle = 0;
 	if (cfg_read(CFG_TYPE_HW, &hw) && ((hw & 0xFFu) == 1u
 	                                   || (hw & 0xFFu) == 2u)) {
 		g_hw_version = (uint8_t)(hw & 0xFFu);
@@ -90,12 +105,38 @@ void lens_cfg_boot(void)
 	}
 	g_boot_idx = (uint8_t)idx;
 	g_sel_idx  = (uint8_t)idx;
+	/* The identity surface is served before the entry's patches, so
+	 * lens_cfg_apply writes its per-lens id over the surface's own base
+	 * (0xC563 native, 0x00EA stock), never over a patched frame. */
+	g_identity = (uint8_t)cfg_identity_read();
+	em_identity_apply(g_identity);
 	lens_cfg_apply((uint8_t)idx);
+}
+
+/* The identity toggle's latch, fed from every iris channel (lens_cfg.h).
+ * Any other stop is "elsewhere": it arms the next f/1.4 arrival and
+ * cancels an armed toggle -- dialing away after arming cancels, like
+ * every gesture. */
+void lens_cfg_note_av(uint16_t av)
+{
+	if (av == EM_ID_SWITCH_AV) {
+		if (g_ring_seen) {
+			lens_identity_toggle = 1;
+		}
+		return;
+	}
+	g_ring_seen          = 1;
+	lens_identity_toggle = 0;
 }
 
 void lens_cfg_request(uint16_t av)
 {
 	uint8_t i;
+
+	/* The ring-seen latch and the toggle cancel run ahead of everything,
+	 * gesture codes included: the stops f/1.1 and f/1.3 count as
+	 * "elsewhere" too. */
+	lens_cfg_note_av(av);
 
 	/* THE GESTURE CODES, f/1.3 (macro/near) and f/1.1 (infinity).  The
 	 * boot's first shot at either enters its mode: the seen latch makes
@@ -130,6 +171,17 @@ void lens_cfg_request(uint16_t av)
 		lens_changed = 1;
 	}
 
+	if (av == EM_ID_SWITCH_AV) {
+		/* The toggle stop selects no lens entry: the 14 mm preset
+		 * under this code is shadowed by the toggle, whose arm is
+		 * lens_cfg_note_av's above and whose commit -- in
+		 * lens_cfg_commit, with the restart armed by emount.c's
+		 * capture-end condition -- flips the identity.  The mode
+		 * exit above ran first: shooting f/1.4 from a latched
+		 * macro/infinity mode leaves it through the normal path. */
+		return;
+	}
+
 	for (i = 0; i < LENS_TABLE_N; i++) {
 		if (av == lens_table[i].select_av) {
 			break;
@@ -144,6 +196,16 @@ void lens_cfg_request(uint16_t av)
 
 void lens_cfg_commit(void)
 {
+	if (lens_identity_toggle) {
+		/* THE IDENTITY TOGGLE'S COMMIT: flip and keep, then the
+		 * restart serves the other surface from cfg at cold boot.
+		 * The toggle is this branch's only writer, so a burst with
+		 * the ring parked at f/1.4 cannot flap it -- without an
+		 * arrival the arm never sets. */
+		g_identity ^= 1u;
+		cfg_identity_write(g_identity);
+		lens_identity_toggle = 0;
+	}
 	if (lens_hw_toggle && g_armed_mode) {
 		g_mode    = g_armed_mode;
 		g_hw_seen = 1;

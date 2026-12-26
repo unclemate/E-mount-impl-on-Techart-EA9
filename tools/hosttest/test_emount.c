@@ -4319,6 +4319,33 @@ int main(void)
 			     lens_cfg_identity(), em_restart_due);
 		}
 
+		/* THE ECHO CLAMP: a request at the toggle stop reads as the
+		 * daily stop -- wide open -- so the parked adapter sits on
+		 * f/1.0, never on f/1.4.  Any other request echoes. */
+		{
+			int idx = aperture_cmd(0x8A, EM_ID_SWITCH_AV);
+			uint16_t now;
+
+			if (idx < 0) {
+				fail("the parked f/1.4 iris command drew no reply");
+			} else {
+				now = sent[idx][6] | ((uint16_t)sent[idx][7] << 8);
+				if (now != 0x1000u) {
+					fail("the parked f/1.4 echoed %#06x, "
+					     "expected the f/1.0 daily stop", now);
+				}
+			}
+			idx = aperture_cmd(0x8B, 0x1300);
+			if (idx < 0) {
+				fail("the f/2.8 iris command drew no reply");
+			} else {
+				now = sent[idx][6] | ((uint16_t)sent[idx][7] << 8);
+				if (now != 0x1300u) {
+					fail("the f/2.8 echo changed: %#06x", now);
+				}
+			}
+		}
+
 		/* Arrive from elsewhere: arms.  Dial away: cancels.  A
 		 * gesture stop is "elsewhere" too, and flips nothing. */
 		lens_cfg_note_av(0x1300);

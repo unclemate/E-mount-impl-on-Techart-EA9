@@ -184,6 +184,61 @@ static void cal_page(const struct lens_cal_report *r)
 	diag_page(26u, w, 16);
 }
 
+/* THE BODY'S APERTURE SETTING, BACK TO WIDE OPEN: the aperture ring is
+ * reported at EM_APERTURE_MAX (f/1.0) until message 0x03 asks for
+ * EM_APERTURE_MAX, then back at A.  A ring position, unlike a step, does not
+ * depend on which way the body counts (2.4's return).
+ *
+ * At most AP_RESET_MS with the ring reported: a body that ignores it is then
+ * left at A rather than held at max.  The next capture that ends away from
+ * wide open tries again.
+ *
+ * The gesture codes hold the reset off -- an ask at f/32 (calibration),
+ * f/1.3 (macro) or f/1.1 (infinity) is neither a pull nor a completion: once
+ * the body adopted the max it would sync by commanding 0x1000, and
+ * lens_cfg.c exits a latched mode on any non-gesture command, so the pull
+ * would end the mode one shot after it entered. */
+#define AP_RESET_MS 1000u
+
+static uint8_t  g_ap_manual;    /* the ring is reported at EM_APERTURE_MAX */
+static uint32_t g_ap_manual_t;  /* millis() when it was first reported */
+
+static void aperture_reset(void)
+{
+	if (em_m03_n == 0) {
+		return;                 /* no 0x03 yet: nothing to judge by */
+	}
+	if (em_m03_aperture == EM_CAL_AV
+	    || em_m03_aperture == EM_HW_SWITCH_AV
+	    || em_m03_aperture == EM_INF_SWITCH_AV) {
+		if (g_ap_manual) {
+			/* A pull started before the dial reached the gesture:
+			 * release the ring -- holding it across a gesture
+			 * would either pin a non-adopting body at max past
+			 * its one-second budget or hand an adopting body the
+			 * sync that clears the mode it just armed -- but do
+			 * not complete the reset: a later non-gesture ask
+			 * starts a fresh, capped pull. */
+			em_ap_manual(0);
+			g_ap_manual = 0;
+		}
+		return;
+	}
+	if (em_m03_aperture > EM_APERTURE_MAX
+	    && (!g_ap_manual
+	        || (uint32_t)(millis() - g_ap_manual_t) < AP_RESET_MS)) {
+		if (!g_ap_manual) {
+			g_ap_manual   = 1;
+			g_ap_manual_t = millis();
+		}
+		em_ap_manual(1);
+	} else {
+		em_ap_manual(0);
+		g_ap_manual     = 0;
+		em_ap_reset_due = 0;
+	}
+}
+
 /* THE LENS RESTART, after the 0x0A that ends a capture that chose another
  * lens entry or armed the f/1.3 hardware switch (emount.c).
  * Save the new entry and version, then raise XDETECT so the body sees the
@@ -2705,6 +2760,8 @@ int main(void)
 		 * released, and the sweep would hang mid-candidate. */
 		if (em_restart_due || lens_cal_restart) {
 			lens_restart();
+		} else if (em_ap_reset_due) {
+			aperture_reset();
 		}
 	}
 }

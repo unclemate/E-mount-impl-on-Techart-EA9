@@ -334,6 +334,7 @@ volatile uint16_t em_scan_unit_n[2];
 volatile uint16_t em_aperture_req;
 uint16_t          em_aperture_now = EM_APERTURE_MAX;
 volatile uint8_t  em_restart_due;
+volatile uint8_t  em_ap_reset_due = 1;
 static uint8_t    g_m1b_open;    /* a 0x1B arrived; the next 0x0A ends the capture */
 static uint8_t    g_cal_seen;    /* the last 0x1B was f/32: the capture ends into lens_cal entry */
 volatile uint16_t em_m03_aperture;
@@ -1348,6 +1349,12 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		if (lens_changed || lens_hw_toggle || lens_cal_restart) {
 			em_restart_due = 1;
 		}
+		/* THE CAPTURE ENDED AWAY FROM WIDE OPEN: the body's aperture
+		 * setting sits below the declared max -- arm the ring's
+		 * return (main.c, aperture_reset). */
+		if (em_aperture_req != EM_APERTURE_MAX) {
+			em_ap_reset_due = 1;
+		}
 		if (rx[1] >= 11u && rx[6] == 0x00u && rx[7] == 0x00u) {
 		} else if (rx[1] >= 11u && rx[6] == 0xFFu && rx[7] == 0x7Fu) {
 			em_status05_len = EA9_LEN_05;
@@ -2316,6 +2323,18 @@ static void put_aperture_now(void)
 	put16(em_msg_05, EM05_AP_NOW_A + 2, em_aperture_now);
 	put16(em_msg_1B, EM05_AP_NOW_A,     em_aperture_now);
 	put16(em_msg_1B, EM05_AP_NOW_A + 2, em_aperture_now);
+}
+
+/* The lens's aperture ring, in message 0x05 pl[17..19]: at EM_APERTURE_MAX
+ * (f/1.0) with the manual bit set (on), or at A, all zero (off).  2.4's
+ * return-to-wide-open channel: the body follows a reported ring position,
+ * where a moved current aperture (EM_APERTURE_NOW) only buys the AFS black
+ * screen.  Driven from main context (aperture_reset), never per frame. */
+void em_ap_manual(uint8_t on)
+{
+	em_msg_05[EM05_IRIS_MANUAL]     = on ? (uint8_t)(EM_APERTURE_MAX & 0xFFu) : 0x00u;
+	em_msg_05[EM05_IRIS_MANUAL + 1] = on ? (uint8_t)(EM_APERTURE_MAX >> 8) : 0x00u;
+	em_msg_05[EM05_IRIS_MANUAL + 2] = on ? 0x01u : 0x00u;
 }
 
 uint8_t em_take_focus_cmd(struct em_focus_cmd *out)

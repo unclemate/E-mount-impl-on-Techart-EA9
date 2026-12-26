@@ -1016,6 +1016,26 @@ int main(void)
 				fail("0x28 pl[9..10] is %u, expected 0", got);
 			}
 		}
+		/* pl[17..19]: the aperture ring, "set manually" -- 2.4's
+		 * return-to-wide-open channel.  The template holds the ring
+		 * at A, all zero; em_ap_manual(1) reports it at
+		 * EM_APERTURE_MAX (f/1.0) with the manual bit set, and
+		 * em_ap_manual(0) puts it back at A. */
+		if (em_msg_05[0x17] || em_msg_05[0x18] || em_msg_05[0x19]) {
+			fail("the template's aperture ring is not at A");
+		}
+		em_ap_manual(1);
+		if (em_msg_05[0x17] != (EM_APERTURE_MAX & 0xFFu)
+		    || em_msg_05[0x18] != (EM_APERTURE_MAX >> 8)
+		    || em_msg_05[0x19] != 0x01) {
+			fail("ring at f/1.0 sent %02x %02x %02x",
+			     em_msg_05[0x17], em_msg_05[0x18], em_msg_05[0x19]);
+		}
+		em_ap_manual(0);
+		if (em_msg_05[0x17] || em_msg_05[0x18] || em_msg_05[0x19]) {
+			fail("ring back at A sent %02x %02x %02x",
+			     em_msg_05[0x17], em_msg_05[0x18], em_msg_05[0x19]);
+		}
 
 		/* The descriptor block: f/1.0 wide open, f/32 the minimum
 		 * (emount.h -- the dial's whole range is the selection
@@ -1746,23 +1766,24 @@ int main(void)
 				fail("at rest pl[20..21] %u pl[2..3] %u, want 5040 5000",
 				     POS(0x1A), POS(0x08));
 			}
-			/* Running: both fields are the fresh position -- no
-			 * forecast term in pl[2..3]. */
+			/* Running: pl[20..21] is the fresh position, and
+			 * pl[2..3] = POS_A leads it by the forecast term
+			 * (84b923b restored A = now + forecast06). */
 			em_set_motor(1);
 			host_frame_sync();
 			em_sample_position(5050);
 			em_set_focus_position(5050, 5300);
 			before = sent_n; em_poll(); f = sent[before + 1];
-			if (POS(0x1A) != 5050 || POS(0x08) != 5050) {
-				fail("running pl[20..21] %u pl[2..3] %u, want 5050 5050",
+			if (POS(0x1A) != 5050 || POS(0x08) != 5112) {
+				fail("running pl[20..21] %u pl[2..3] %u, want 5050 5112",
 				     POS(0x1A), POS(0x08));
 			}
 			host_frame_sync();
 			em_sample_position(5090);
 			em_set_focus_position(5090, 5100);
 			before = sent_n; em_poll(); f = sent[before + 1];
-			if (POS(0x08) != 5090) {
-				fail("running pl[2..3] %u, want the fresh 5090",
+			if (POS(0x08) != 5100) {
+				fail("running pl[2..3] %u, want the forecast clamped at the target 5100",
 				     POS(0x08));
 			}
 			/* The position is clamped into the advertised travel. */
@@ -2114,8 +2135,9 @@ int main(void)
 		}
 
 		/* pl[17..19]: the aperture ring at A, all zero as in the
-		 * template -- em_ap_manual is gone, nothing ever reports the
-		 * ring elsewhere. */
+		 * template.  This suite never runs aperture_reset (main.c),
+		 * so nothing here reports the ring; em_ap_manual's bytes are
+		 * checked in the 0x05 section above. */
 		if (em_msg_05[0x17] || em_msg_05[0x18] || em_msg_05[0x19]) {
 			fail("the template's aperture ring is not at A");
 		}

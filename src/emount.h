@@ -478,6 +478,20 @@ extern volatile uint16_t em_aperture_req;
 extern uint16_t em_aperture_now;
 extern volatile uint8_t em_restart_due;
 
+/* THE BODY'S APERTURE SETTING, BACK TO WIDE OPEN (2.4's return,
+ * lens_aperture_control.md).  em_ap_reset_due: set at boot, and by the 0x0A
+ * that ends a capture whose last 0x1B ask was not EM_APERTURE_MAX; cleared
+ * once message 0x03's ask reaches EM_APERTURE_MAX (main.c, aperture_reset).
+ * Until then 0x05 reports the aperture ring at EM_APERTURE_MAX (f/1.0),
+ * em_ap_manual(1); after, at A, em_ap_manual(0) -- at most a second with the
+ * ring reported, so a body that ignores it is released rather than held.
+ * The report never touches pl[0..3]; the current aperture above stays
+ * frozen.  An ask sitting at a gesture code (EM_CAL_AV, EM_HW_SWITCH_AV,
+ * EM_INF_SWITCH_AV) holds the report off: the macro, infinity, and
+ * calibration gestures must not be pulled out from under the body. */
+extern volatile uint8_t em_ap_reset_due;
+void em_ap_manual(uint8_t on);
+
 /* ------------------------------------------------------------------------
  * MESSAGE 0x08's REQUEST -- captured whole, and the capability bit in it.
  *

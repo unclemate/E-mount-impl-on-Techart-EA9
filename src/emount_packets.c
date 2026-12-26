@@ -176,10 +176,12 @@ uint8_t em_msg_08[EA9_LEN_08] = {
  * is the compiled-in template set above -- the body draws its AF-C touch
  * frame and green PD frames, stills AF runs as Scans, video AF-C does not
  * work.  The native surface is the 2.11.0 identity below -- the Yongnuo
- * descriptor, video AF-C, no body AF-frame display.  Which one is served
- * is lens_cfg_boot's choice at every cold boot (the dial's f/1.4 toggle
- * flips it, cfg keeps it); the copies here are symmetric so repeated
- * boots land on the right surface each time, host tests included.
+ * descriptor, video AF-C, no body AF-frame display -- with the 0x07
+ * version byte carried at 2.12 (BCD 0x2c) since this release.  Which one
+ * is served is lens_cfg_boot's choice at every cold boot (the dial's
+ * f/1.4 toggle flips it, cfg keeps it); the copies here are symmetric so
+ * repeated boots land on the right surface each time, host tests
+ * included.
  *
  * pl[95] rides with the surface -- 0 stock, 0x11 native -- and the
  * aperture declaration is re-asserted over whichever frame was copied:
@@ -209,7 +211,7 @@ static const uint8_t em_stock_01[EA9_LEN_01] = {
 
 static const uint8_t em_native_07[EA9_LEN_07] = {
 	/* +0x00 */ 0xf0, 0x2b, 0x00, 0x02, 0x00, 0x07, 0x01, 0x03,
-	/* +0x08 */ 0x08, 0x01, 0x00, 0x00, 0x2b, 0x10, 0xa0, 0x63,
+	/* +0x08 */ 0x08, 0x01, 0x00, 0x00, 0x2c, 0x10, 0xa0, 0x63,
 	/* +0x10 */ 0xc5, 0x00, 0x00, 0x00, 0x00, 0x60, 0x92, 0x86,
 	/* +0x18 */ 0x5e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	/* +0x20 */ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

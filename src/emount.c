@@ -1390,7 +1390,8 @@ static void em_frame_in(const uint8_t *rx, uint16_t n)
 		 * sitting on f/1.4.  Report the daily stop instead: wide
 		 * open, as if the ring were on f/1.0. */
 		{
-			uint16_t now = (em_aperture_req == EM_ID_SWITCH_AV)
+			uint16_t now = (em_aperture_req == EM_ID_SWITCH_AV
+			                && lens_cfg_identity_enabled())
 			               ? EM_APERTURE_MAX : em_aperture_req;
 
 			put16(em_msg_1B, EM05_AP_NOW_A,     now);

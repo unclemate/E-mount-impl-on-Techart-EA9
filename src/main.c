@@ -209,8 +209,9 @@ static void aperture_reset(void)
 		return;                 /* no 0x03 yet: nothing to judge by */
 	}
 	if (em_m03_aperture == EM_CAL_AV
-	    || em_m03_aperture == EM_HW_SWITCH_AV
-	    || em_m03_aperture == EM_INF_SWITCH_AV) {
+	    || (em_m03_aperture == EM_HW_SWITCH_AV && lens_cfg_macro_enabled())
+	    || (em_m03_aperture == EM_INF_SWITCH_AV
+	        && lens_cfg_infinity_enabled())) {
 		if (g_ap_manual) {
 			/* A pull started before the dial reached the gesture:
 			 * release the ring -- holding it across a gesture

@@ -66,6 +66,10 @@ void lens_cfg_apply(uint8_t idx);
 uint8_t lens_cfg_macro(void);   /* any manual mode (near or infinity) is latched */
 uint8_t lens_cfg_mode(void);    /* 0 none, 1 macro/near, 2 infinity */
 uint8_t lens_cfg_identity(void); /* 1 native (2.11.0 surface), 0 stock */
+/* The host's per-gesture switches (cfg.h HW bits 11-13); absent = enabled. */
+uint8_t lens_cfg_macro_enabled(void);
+uint8_t lens_cfg_infinity_enabled(void);
+uint8_t lens_cfg_identity_enabled(void);
 void lens_cfg_request(uint16_t av);
 void lens_cfg_commit(void);
 extern volatile uint8_t lens_changed;

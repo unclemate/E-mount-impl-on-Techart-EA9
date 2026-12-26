@@ -20,6 +20,7 @@ static uint16_t         g_applied_av;   /* the applied entry's dial code: the
                                          * restart applies the new entry, so
                                          * readers mid-switch must not use it */
 static uint8_t          g_hw_version = 2;
+static uint8_t          g_gesture_off;  /* HW bits 11-13: 1 = gesture disabled */
 static uint8_t          g_mode;         /* 0 none, 1 macro/near, 2 infinity (HW bits 9-10) */
 static uint8_t          g_armed_mode;   /* the gesture code the dial armed */
 static uint8_t          g_hw_seen;      /* the last 0x1B was the switch code */
@@ -39,6 +40,21 @@ uint8_t lens_cfg_hw_version(void)
 uint8_t lens_cfg_identity(void)
 {
 	return g_identity;
+}
+
+uint8_t lens_cfg_macro_enabled(void)
+{
+	return (g_gesture_off & (HW_GESTURE_MACRO_OFF >> 11)) == 0u;
+}
+
+uint8_t lens_cfg_infinity_enabled(void)
+{
+	return (g_gesture_off & (HW_GESTURE_INF_OFF >> 11)) == 0u;
+}
+
+uint8_t lens_cfg_identity_enabled(void)
+{
+	return (g_gesture_off & (HW_GESTURE_IDENTITY_OFF >> 11)) == 0u;
 }
 
 uint8_t lens_cfg_macro(void)
@@ -85,6 +101,7 @@ void lens_cfg_boot(void)
 	 * would die there, and every shot at the gesture would re-arm once
 	 * more. */
 	g_mode = 0;
+	g_gesture_off = 0;
 	/* A boot IS a power cut: the arrival latch and an armed toggle are
 	 * RAM state and start cold (on the host this is what makes repeated
 	 * lens_cfg_boot calls behave like repeated power cycles). */
@@ -92,12 +109,19 @@ void lens_cfg_boot(void)
 	lens_identity_toggle = 0;
 	if (cfg_read(CFG_TYPE_HW, &hw) && ((hw & 0xFFu) == 1u
 	                                   || (hw & 0xFFu) == 2u)) {
-		g_hw_version = (uint8_t)(hw & 0xFFu);
-		g_hw_seen    = (uint8_t)((hw >> 8) & 1u);
-		g_mode       = (uint8_t)((hw >> 9) & 3u);
+		g_hw_version  = (uint8_t)(hw & 0xFFu);
+		g_hw_seen     = (uint8_t)((hw >> 8) & 1u);
+		g_mode        = (uint8_t)((hw >> 9) & 3u);
+		g_gesture_off = (uint8_t)((hw >> 11) & 7u);
 	} else {
 		g_hw_version = 2u;
 		g_hw_seen    = 0u;
+	}
+	/* A disabled gesture cannot stay latched: clear a mode its switch
+	 * turned off (the host write already clears the latches). */
+	if ((g_mode == 1u && !lens_cfg_macro_enabled())
+	    || (g_mode == 2u && !lens_cfg_infinity_enabled())) {
+		g_mode = 0u;
 	}
 	if (!cfg_read(CFG_TYPE_LENS, &idx) || idx >= LENS_TABLE_N) {
 		idx = LENS_DEFAULT_IDX;
@@ -119,7 +143,7 @@ void lens_cfg_boot(void)
  * every gesture. */
 void lens_cfg_note_av(uint16_t av)
 {
-	if (av == EM_ID_SWITCH_AV) {
+	if (av == EM_ID_SWITCH_AV && lens_cfg_identity_enabled()) {
 		if (g_ring_seen) {
 			lens_identity_toggle = 1;
 		}
@@ -144,7 +168,7 @@ void lens_cfg_request(uint16_t av)
 	 * sets the mode (lens_cfg_commit) and the restart's cold boot reads
 	 * it back.  Dialing away disarms, and the next commit clears a set
 	 * mode -- leaving the gesture restores normal autofocus. */
-	if (av == EM_HW_SWITCH_AV) {
+	if (av == EM_HW_SWITCH_AV && lens_cfg_macro_enabled()) {
 		if (!g_hw_seen || g_mode != 1u) {
 			g_hw_seen      = 1;
 			lens_hw_toggle = 1;
@@ -152,7 +176,7 @@ void lens_cfg_request(uint16_t av)
 		}
 		return;
 	}
-	if (av == EM_INF_SWITCH_AV) {
+	if (av == EM_INF_SWITCH_AV && lens_cfg_infinity_enabled()) {
 		if (!g_hw_seen || g_mode != 2u) {
 			g_hw_seen      = 1;
 			lens_hw_toggle = 1;
@@ -171,7 +195,7 @@ void lens_cfg_request(uint16_t av)
 		lens_changed = 1;
 	}
 
-	if (av == EM_ID_SWITCH_AV) {
+	if (av == EM_ID_SWITCH_AV && lens_cfg_identity_enabled()) {
 		/* The toggle stop selects no lens entry: the 14 mm preset
 		 * under this code is shadowed by the toggle, whose arm is
 		 * lens_cfg_note_av's above and whose commit -- in
@@ -211,12 +235,15 @@ void lens_cfg_commit(void)
 		g_hw_seen = 1;
 		cfg_write(CFG_TYPE_HW,
 			  (uint32_t)g_hw_version | 0x100u
-			  | ((uint32_t)g_mode << 9));
+			  | ((uint32_t)g_mode << 9)
+			  | ((uint32_t)g_gesture_off << 11));
 		lens_hw_toggle = 0;
 		g_armed_mode   = 0;
 	} else if (g_mode && !g_hw_seen) {   /* the dial left the gesture: AF */
 		g_mode = 0;
-		cfg_write(CFG_TYPE_HW, (uint32_t)g_hw_version);
+		cfg_write(CFG_TYPE_HW,
+			  (uint32_t)g_hw_version
+			  | ((uint32_t)g_gesture_off << 11));
 	}
 	lens_cfg_select(g_sel_idx);
 }

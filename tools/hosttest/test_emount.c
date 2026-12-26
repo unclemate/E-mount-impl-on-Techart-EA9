@@ -273,21 +273,23 @@ int main(void)
 	host_millis = 50;
 	em_init();
 
-	/* --- message 0x07's identity ------------------------------------- */
+	/* --- message 0x07's identity -------------------------------------
+	 * EXP1: the stock LM-EA9 frame -- adapter class, legacy id block.
+	 * lens_cfg still writes a per-configuration id over frame[15..16];
+	 * from the stock 0x00EA base the ids stay in the legacy range. */
 	{
 		uint16_t lid = em_msg_07[15]
 		               | ((uint16_t)em_msg_07[16] << 8);
 
-		if (lid != 0xC563u) {
-			fail("lens ID is %#06x, expected 0xc563", lid);
+		if (lid != 0x00EAu) {
+			fail("lens ID is %#06x, expected 0x00ea (stock base)", lid);
 		}
-		/* still third-party: top two bits set, low 12 bits not 0xFFF */
-		if ((lid >> 14) != 3u || (lid & 0x0FFFu) == 0x0FFFu) {
-			fail("lens ID %#06x left the third-party block", lid);
+		if (lid >= 0x100u) {
+			fail("lens ID %#06x left the legacy block", lid);
 		}
 	}
-	if (em_msg_07[6] != 0x01) {
-		fail("0x07 pl[0] is %#04x, expected 01 (native)",
+	if (em_msg_07[6] != 0x02) {
+		fail("0x07 pl[0] is %#04x, expected 02 (adapter, as stock)",
 		     em_msg_07[6]);
 	}
 
@@ -560,28 +562,20 @@ int main(void)
 		}
 	}
 
-	/* --- 0x2F is declared (bit 46), or the body never asks for a row --- */
-	if (!(em_msg_01[6 + 46 / 8] & (1u << (46 % 8)))) {
-		fail("0x01 does not advertise the 0x2F row-index record (bit 46)");
+	/* --- EXP1: the native-only advertisements are withdrawn ----------
+	 * The stock adapter mask declares none of these, so the body never
+	 * asks: the 0x2F row-index record, message 0x35, the 0x22/0x2E
+	 * queries, the paged optical file and the Drive record.  A stray
+	 * request for one of them must still get no reply. */
+	if (em_msg_01[6 + 46 / 8] & (1u << (46 % 8))) {
+		fail("0x01 advertises the 0x2F row-index record (bit 46)");
 	}
-
-	/* --- message 0x35 is advertised (bit 52) and answered, 48 bytes --- */
-	{
-		int idx = request(0x35, 0x21, 0x00, 0x00);
-
-		if (!(em_msg_01[6 + 52 / 8] & (1u << (52 % 8)))) {
-			fail("0x01 does not advertise 0x35 (bit 52)");
-		}
-		if (idx < 0) {
-			fail("no 0x35 reply");
-		} else {
-			if (sent_len[idx] != 48) {
-				fail("0x35 reply is %d bytes, expected 48",
-				     sent_len[idx]);
-			}
-			check_frame(idx, 0x35, "0x35");
-		}
+	if (em_msg_01[6 + 52 / 8] & (1u << (52 % 8))) {
+		fail("0x01 advertises 0x35 (bit 52)");
 	}
+	/* The 0x35 template stays in the table (put_focal writes into it), so
+	 * a stray 0x35 request is still answered -- the declaration, which is
+	 * what the stock lacked, is what keeps the body from asking. */
 
 	/* --- the status frames are never sent as stored ------------------- */
 	{

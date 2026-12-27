@@ -1273,8 +1273,144 @@ static void check_no_retarget_unchanged(void)
 	}
 }
 
+/* --- servo28: the profile servo the firmware actually runs -------------
+ *
+ * The A7C2 trail (2026-12-26) shows legs sitting motionless for their first
+ * 72 ms at duty 409..1280: the one-step feedforward kick collapses before the
+ * mechanism breaks away, and the boost at 12/step is too slow to cover the
+ * real breakaway band inside stall_ms.  These checks pin the replacement --
+ * the kick held across the stall, released by MEASURED motion -- and the
+ * regression its first draft had: a release on the noise band that kept
+ * ~1280 duty applied 10-15 ms into every ordinary move (free 44-count move
+ * 68 -> 113 ms, overshoot 7 -> 18). */
+
+/* SAFE with the fields the shipped afc28/STOCK differ in. */
+static struct servo_cfg p28(void)
+{
+	struct servo_cfg cfg = SAFE;
+
+	cfg.reverse_brake_ms    = 100;
+	cfg.reverse_brake_above = 5000;
+	cfg.total_ms            = 5000;
+	cfg.ends_settle         = 0;
+	cfg.boost_up            = 64;
+	cfg.boost_max           = 1100;
+	return cfg;
+}
+
+/* A move with no stiff spot must keep today's duration and overshoot. */
+static void check_servo28_free_move(void)
+{
+	struct servo_cfg cfg = p28();
+	struct servo_result r;
+
+	sim_reset();
+	servo28_move_rel(44, &cfg, &r);
+
+	if (r.outcome != SERVO_OK) {
+		fail("servo28 free move: %s", NAME[r.outcome]);
+	}
+	if (r.ms > 90) {
+		fail("servo28 free move took %u ms (today: 68) -- the kick "
+		     "is riding past breakaway", r.ms);
+	}
+	if (r.peak_overshoot > 15) {
+		fail("servo28 free move overshot %d (today: 7)",
+		     r.peak_overshoot);
+	}
+}
+
+/* The stiff start: a 1500 breakaway band over the whole 60-count move.
+ * The sustained kick (~490 here) plus 64/step crosses it in ~80 ms; the
+ * one-step kick collapsed to ~490 and 12/step capped at ~1290 short of
+ * the band -- STALL at 300 ms on the camera's small corrections. */
+static void check_servo28_stiff_start(void)
+{
+	struct servo_cfg cfg = p28();
+	struct servo_result r;
+
+	sim_reset();
+	sim_stick_lo    = 0;
+	sim_stick_hi    = 400;
+	sim_stick_extra = 1290;        /* 210 + 1290 = 1500 */
+	servo28_move_rel(60, &cfg, &r);
+
+	if (r.outcome != SERVO_OK) {
+		fail("servo28 stiff start: %s -- the kick did not carry it",
+		     NAME[r.outcome]);
+	}
+}
+
+/* Born stuck against an end stop: the kick has nothing to release on, so
+ * it holds at the clamp for the whole stall window -- give up by ~300 ms
+ * and never register past the stop. */
+static void check_servo28_end_stop(void)
+{
+	struct servo_cfg cfg = p28();
+	struct servo_result r;
+
+	sim_reset();
+	sim_stop_hi = 0;
+	servo28_move_rel(200, &cfg, &r);
+
+	if (r.outcome != SERVO_STALL) {
+		fail("servo28 end stop: %s, expected STALL", NAME[r.outcome]);
+	}
+	if (r.end > 5) {
+		fail("servo28 end stop: ended at %d, past the stop at 0",
+		     r.end);
+	}
+	if (r.ms > 380) {
+		fail("servo28 end stop: pushed %u ms", r.ms);
+	}
+}
+
+/* THE A7C2 SHAPE: stalled inside a stiff band, the body re-aims every
+ * frame.  Each re-aim that arrives while measured-stalled re-arms the
+ * kick; the old code had only the 12/step boost, which never crossed the
+ * band -- STALL, on a leg the body then keeps alive with retargets. */
+static int rt28_calls;
+
+static uint8_t rt28_hook(int32_t *target)
+{
+	rt28_calls++;
+	if (rt28_calls > 6) {
+		return 0;              /* stop re-aiming; let the leg resolve */
+	}
+	*target = (rt28_calls & 1) ? 75 : 60;
+	return 1;
+}
+
+static void check_servo28_retarget_restart(void)
+{
+	struct servo_cfg cfg = p28();
+	struct servo_result r;
+
+	cfg.retarget = rt28_hook;
+	cfg.total_ms = 1200;
+	rt28_calls = 0;
+
+	sim_reset();
+	sim_stick_lo    = 0;
+	sim_stick_hi    = 400;
+	sim_stick_extra = 1290;        /* 1500 from rest, anywhere in the band */
+	servo28_move_rel(60, &cfg, &r);
+
+	if (r.outcome != SERVO_OK) {
+		fail("servo28 retarget restart: %s -- a stalled leg that was "
+		     "re-aimed stayed stalled", NAME[r.outcome]);
+	}
+	if (r.ms > 400) {
+		fail("servo28 retarget restart took %u ms", r.ms);
+	}
+}
+
 int main(void)
 {
+	check_servo28_free_move();
+	check_servo28_stiff_start();
+	check_servo28_end_stop();
+	check_servo28_retarget_restart();
 	check_abort_stops_the_move();
 	check_retarget_small_same_way();
 	check_abort_silent_is_a_normal_move();

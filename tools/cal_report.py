@@ -16,7 +16,7 @@ import sys
 PAGE = 64                     # 16 words -- the trail page stride
 SLOT = 0x800                  # 32 pages per slot
 MAGIC = 0x544F5250            # "PROT", src/trail.h EM_DIAG_MAGIC
-FORMAT = 6                    # EM_DIAG_FORMAT
+FORMAT = 7                    # EM_DIAG_FORMAT (6: the pre-format-7 trail)
 CAL_TAG = 0x004C4143          # "CAL\0"
 STATUS = {0: "scored", 1: "INVALID", 2: "retries exhausted",
           3: "JOURNAL FULL -- the winner was NOT saved"}

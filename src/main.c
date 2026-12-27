@@ -1946,8 +1946,9 @@ static uint8_t focus_run(int32_t want, uint16_t target_u,
 	 * before the completion event goes out, so it measures exactly the
 	 * drift a shot taken on that event would see. */
 	{   /* exp: trace pairs 6..9 replace the relax sample and the boot
-		 * words -- 10 samples at 64 ms spans a full move, and dropping
-		 * the relax call also removes its 150 ms debug-only stall. */
+		 * words -- 10 samples at 8 ms cover the start of a move, where
+		 * the stall lives, and dropping the relax call also removes its
+		 * 150 ms debug-only stall. */
 		unsigned k;
 		for (k = 6; k < 10; k++) {
 			uint32_t pair;

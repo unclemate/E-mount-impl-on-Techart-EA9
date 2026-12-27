@@ -1284,7 +1284,13 @@ static void check_no_retarget_unchanged(void)
  * ~1280 duty applied 10-15 ms into every ordinary move (free 44-count move
  * 68 -> 113 ms, overshoot 7 -> 18). */
 
-/* SAFE with the fields the shipped afc28/STOCK differ in. */
+/* SAFE with the fields the shipped afc28/STOCK differ in, plus the A/B
+ * candidate's boost constants (64/1100).  Measured on the sim (2026-12-27,
+ * /tmp/probe28c): the kick alone at the shipped 12/800 is NOT shippable --
+ * free 44-count move 243 ms against 68 today, and the stiff band still
+ * crawls 618 ms -- while 64/1100 keeps free moves at 78 ms and turns the
+ * stiff band into an arrival.  The A7M3 session validates this config's
+ * feel before anything ships. */
 static struct servo_cfg p28(void)
 {
 	struct servo_cfg cfg = SAFE;
@@ -1298,7 +1304,10 @@ static struct servo_cfg p28(void)
 	return cfg;
 }
 
-/* A move with no stiff spot must keep today's duration and overshoot. */
+/* A move with no stiff spot must stay fast: step 1 of the kick is
+ * byte-identical to today's, and measured motion releases it after a step
+ * or two.  Overshoot rides a few counts hotter than today's 7 (13 on this
+ * move) -- that is part of what the A7M3 shoot judges. */
 static void check_servo28_free_move(void)
 {
 	struct servo_cfg cfg = p28();
@@ -1314,16 +1323,18 @@ static void check_servo28_free_move(void)
 		fail("servo28 free move took %u ms (today: 68) -- the kick "
 		     "is riding past breakaway", r.ms);
 	}
-	if (r.peak_overshoot > 25) {
-		fail("servo28 free move overshot %d", r.peak_overshoot);
+	if (r.peak_overshoot > 20) {
+		fail("servo28 free move overshot %d (today: 7)",
+		     r.peak_overshoot);
 	}
 }
 
-/* The stiff start: a 1000 breakaway band over the whole 40-count move.
- * The numbers are the discriminator: today's stalled duty tops out at
- * 33 + 27 + 134 + boost_max 800 = 994 -- six counts SHORT of the band, so
- * the move can only STALL at 300 ms.  The held kick puts the same leg at
- * ~541 plus 64/step of boost, crossing the band in ~36 ms. */
+/* The stiff start: a 1100 breakaway band over the whole 55-count move.
+ * Today's stalled duty tops out at 45 + 36 + 134 + boost_max 800 = 1015
+ * -- 85 counts short -- so the move can only STALL at 300 ms (err 55 >
+ * settle_counts 40, so the stall is honestly reported).  The held kick
+ * starts the leg at ~454 and the 64/step boost crosses the band in
+ * double-digit ms. */
 static void check_servo28_stiff_start(void)
 {
 	struct servo_cfg cfg = p28();
@@ -1332,12 +1343,20 @@ static void check_servo28_stiff_start(void)
 	sim_reset();
 	sim_stick_lo    = 0;
 	sim_stick_hi    = 400;
-	sim_stick_extra = 790;         /* 210 + 790 = 1000 */
-	servo28_move_rel(40, &cfg, &r);
+	sim_stick_extra = 890;         /* 210 + 890 = 1100 */
+	servo28_move_rel(55, &cfg, &r);
 
 	if (r.outcome != SERVO_OK) {
 		fail("servo28 stiff start: %s -- the kick did not carry it",
 		     NAME[r.outcome]);
+	}
+	/* At the candidate constants the pre-fix code also arrives -- on the
+	 * boost alone, ~165 ms later (743 vs 578 on this move).  The held
+	 * kick is exactly that difference, so pin the time, not just the
+	 * outcome. */
+	if (r.ms > 700) {
+		fail("servo28 stiff start took %u ms (fix: 578, pre-fix: 743)",
+		     r.ms);
 	}
 }
 
@@ -1377,7 +1396,7 @@ static uint8_t rt28_hook(int32_t *target)
 	if (rt28_calls > 6) {
 		return 0;              /* stop re-aiming; let the leg resolve */
 	}
-	*target = (rt28_calls & 1) ? 55 : 40;
+	*target = (rt28_calls & 1) ? 70 : 55;
 	return 1;
 }
 
@@ -1393,14 +1412,17 @@ static void check_servo28_retarget_restart(void)
 	sim_reset();
 	sim_stick_lo    = 0;
 	sim_stick_hi    = 400;
-	sim_stick_extra = 790;         /* 1000 from rest, anywhere in the band */
-	servo28_move_rel(40, &cfg, &r);
+	sim_stick_extra = 890;         /* 1100 from rest, anywhere in the band */
+	servo28_move_rel(55, &cfg, &r);
 
 	if (r.outcome != SERVO_OK) {
 		fail("servo28 retarget restart: %s -- a stalled leg that was "
 		     "re-aimed stayed stalled", NAME[r.outcome]);
 	}
-	if (r.ms > 400) {
+	/* The outcome is the discriminator (the old code STALLs this scenario
+	 * at 300 ms); the ms bound only guards against a dithered crawl that
+	 * technically arrives. */
+	if (r.ms > 700) {
 		fail("servo28 retarget restart took %u ms", r.ms);
 	}
 }

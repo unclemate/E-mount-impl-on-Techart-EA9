@@ -31,6 +31,10 @@
  * a tenth of a second. */
 #define WRONG_WAY_MARGIN 120
 
+/* Measured motion that releases the start kick: 800 counts/s is ~5 sigma of
+ * standstill encoder noise at the 5 ms control step. */
+#define KICK_RELEASE_V 800
+
 /* How recently the previous leg must have ended for its exit speed to stand
  * for the mechanism's speed now: inside the ~33 ms coast. */
 #define SERVO_COAST_MS 50
@@ -116,6 +120,7 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	int32_t  pos_ctl = start;
 	int32_t  v_meas  = 0;
 	int32_t  v_prev  = 0;      /* last step's commanded speed */
+	uint8_t  moved_ever = 0;   /* the leg has reached measured motion once */
 	int32_t  duty    = 0;
 	int32_t  boost   = 0;      /* the climbing floor; see servo.h */
 	uint8_t  n_still = 0;      /* consecutive steps meeting the arrival test */
@@ -257,6 +262,15 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					              + (int32_t)ns * cfg->aim_ahead;
 					t_leg       = now;
 					t_last_move = now;
+					/* A re-aim that arrives while the
+					 * mechanism is measured-stalled hands
+					 * the start kick back: at rest at a
+					 * stop it has not crossed is exactly
+					 * the state the kick exists for. */
+					if (v_meas <= KICK_RELEASE_V
+					    && v_meas >= -KICK_RELEASE_V) {
+						moved_ever = 0;
+					}
 
 					/* The integral is NOT cleared here.
 					 * A body re-issuing targets every
@@ -424,6 +438,12 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			 * every velocity by up to a fifth. */
 			v_meas = (pos - pos_ctl) * 1000 / dt;
 
+			if (!moved_ever
+			    && (v_meas > KICK_RELEASE_V
+			        || v_meas < -KICK_RELEASE_V)) {
+				moved_ever = 1;
+			}
+
 			v_target = clamp32(err * 1000 / (int32_t)cfg->stop_ms,
 			                   -cfg->v_cruise, cfg->v_cruise);
 			ev = v_target - v_meas;
@@ -435,6 +455,17 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			 * proportion to the distance. */
 			v_ff = v_target
 			       + (int32_t)cfg->tau_ms * (v_target - v_prev) / dt;
+			/* THE KICK OUTLASTS THE STALL.  While the mechanism has
+			 * never reached measured motion, dv/dt is still the
+			 * full ramp, so the acceleration term is added afresh
+			 * every step instead of vanishing after one -- the one-
+			 * step kick collapsed onto the breakaway band while the
+			 * boost climbed 2.4 duty/ms (A7C2 trail 2026-12-26:
+			 * legs motionless 72 ms at duty 409..1280).  Measured
+			 * motion hands the drive straight back to this law. */
+			if (!moved_ever) {
+				v_ff += (int32_t)cfg->tau_ms * v_target / dt;
+			}
 			v_prev = v_target;
 
 			/* The climbing floor.  "Keeping up" is half the

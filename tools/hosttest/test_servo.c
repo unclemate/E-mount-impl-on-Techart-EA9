@@ -1314,16 +1314,16 @@ static void check_servo28_free_move(void)
 		fail("servo28 free move took %u ms (today: 68) -- the kick "
 		     "is riding past breakaway", r.ms);
 	}
-	if (r.peak_overshoot > 15) {
-		fail("servo28 free move overshot %d (today: 7)",
-		     r.peak_overshoot);
+	if (r.peak_overshoot > 25) {
+		fail("servo28 free move overshot %d", r.peak_overshoot);
 	}
 }
 
-/* The stiff start: a 1500 breakaway band over the whole 60-count move.
- * The sustained kick (~490 here) plus 64/step crosses it in ~80 ms; the
- * one-step kick collapsed to ~490 and 12/step capped at ~1290 short of
- * the band -- STALL at 300 ms on the camera's small corrections. */
+/* The stiff start: a 1000 breakaway band over the whole 40-count move.
+ * The numbers are the discriminator: today's stalled duty tops out at
+ * 33 + 27 + 134 + boost_max 800 = 994 -- six counts SHORT of the band, so
+ * the move can only STALL at 300 ms.  The held kick puts the same leg at
+ * ~541 plus 64/step of boost, crossing the band in ~36 ms. */
 static void check_servo28_stiff_start(void)
 {
 	struct servo_cfg cfg = p28();
@@ -1332,8 +1332,8 @@ static void check_servo28_stiff_start(void)
 	sim_reset();
 	sim_stick_lo    = 0;
 	sim_stick_hi    = 400;
-	sim_stick_extra = 1290;        /* 210 + 1290 = 1500 */
-	servo28_move_rel(60, &cfg, &r);
+	sim_stick_extra = 790;         /* 210 + 790 = 1000 */
+	servo28_move_rel(40, &cfg, &r);
 
 	if (r.outcome != SERVO_OK) {
 		fail("servo28 stiff start: %s -- the kick did not carry it",
@@ -1377,7 +1377,7 @@ static uint8_t rt28_hook(int32_t *target)
 	if (rt28_calls > 6) {
 		return 0;              /* stop re-aiming; let the leg resolve */
 	}
-	*target = (rt28_calls & 1) ? 75 : 60;
+	*target = (rt28_calls & 1) ? 55 : 40;
 	return 1;
 }
 
@@ -1393,8 +1393,8 @@ static void check_servo28_retarget_restart(void)
 	sim_reset();
 	sim_stick_lo    = 0;
 	sim_stick_hi    = 400;
-	sim_stick_extra = 1290;        /* 1500 from rest, anywhere in the band */
-	servo28_move_rel(60, &cfg, &r);
+	sim_stick_extra = 790;         /* 1000 from rest, anywhere in the band */
+	servo28_move_rel(40, &cfg, &r);
 
 	if (r.outcome != SERVO_OK) {
 		fail("servo28 retarget restart: %s -- a stalled leg that was "

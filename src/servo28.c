@@ -31,10 +31,6 @@
  * a tenth of a second. */
 #define WRONG_WAY_MARGIN 120
 
-/* Measured motion that releases the start kick: 800 counts/s is ~5 sigma of
- * standstill encoder noise at the 5 ms control step. */
-#define KICK_RELEASE_V 800
-
 /* How recently the previous leg must have ended for its exit speed to stand
  * for the mechanism's speed now: inside the ~33 ms coast. */
 #define SERVO_COAST_MS 50
@@ -267,8 +263,8 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					 * the start kick back: at rest at a
 					 * stop it has not crossed is exactly
 					 * the state the kick exists for. */
-					if (v_meas <= KICK_RELEASE_V
-					    && v_meas >= -KICK_RELEASE_V) {
+					if (pos - pos_ctl <= cfg->noise
+					    && pos_ctl - pos <= cfg->noise) {
 						moved_ever = 0;
 					}
 
@@ -438,9 +434,14 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			 * every velocity by up to a fifth. */
 			v_meas = (pos - pos_ctl) * 1000 / dt;
 
+			/* Measured motion: the control step's own displacement
+			 * clear of the noise band.  A velocity threshold reads
+			 * the same displacement, but its 4-counts-per-step form
+			 * sits at ~2.5 sigma of the differenced noise and fires
+			 * on standstill within a few steps. */
 			if (!moved_ever
-			    && (v_meas > KICK_RELEASE_V
-			        || v_meas < -KICK_RELEASE_V)) {
+			    && (pos - pos_ctl > cfg->noise
+			        || pos_ctl - pos > cfg->noise)) {
 				moved_ever = 1;
 			}
 
@@ -454,18 +455,21 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			 * lags the profile by tau and arrives long, in
 			 * proportion to the distance. */
 			v_ff = v_target
-			       + (int32_t)cfg->tau_ms * (v_target - v_prev) / dt;
-			/* THE KICK OUTLASTS THE STALL.  While the mechanism has
-			 * never reached measured motion, dv/dt is still the
-			 * full ramp, so the acceleration term is added afresh
-			 * every step instead of vanishing after one -- the one-
-			 * step kick collapsed onto the breakaway band while the
-			 * boost climbed 2.4 duty/ms (A7C2 trail 2026-12-26:
-			 * legs motionless 72 ms at duty 409..1280).  Measured
-			 * motion hands the drive straight back to this law. */
-			if (!moved_ever) {
-				v_ff += (int32_t)cfg->tau_ms * v_target / dt;
-			}
+			       + (int32_t)cfg->tau_ms
+			         * (!moved_ever ? v_target
+			                        : (v_target - v_prev))
+			       / dt;
+			/* THE KICK HOLDS ACROSS THE STALL.  While the mechanism
+			 * has never reached measured motion the acceleration
+			 * term keeps its step-1 value instead of vanishing after
+			 * one step -- the one-step kick collapsed onto the
+			 * breakaway band while the boost climbed 2.4 duty/ms
+			 * (A7C2 trail 2026-12-26: legs motionless 72 ms at duty
+			 * 409..1280).  It is a HOLD, not an add: step 1 stays
+			 * exactly what today ships (an add doubled the first-step
+			 * duty -- sim: free 44-count move 51 -> 96 ms, overshoot
+			 * x3), and measured motion hands the drive straight back
+			 * to this law. */
 			v_prev = v_target;
 
 			/* The climbing floor.  "Keeping up" is half the

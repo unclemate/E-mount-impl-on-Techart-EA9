@@ -29,7 +29,7 @@ MAGIC = 0x544F5250
 # run when the firmware went to format 2 and this constant did not -- the boot
 # tally said the run had reached PA23 while its slot decoded as empty.
 # Acceptance is a range; per-field meaning is gated separately, where it changed.
-FORMATS = (1, 2, 3, 4, 5, 6, 7)
+FORMATS = (1, 2, 3, 4, 5, 6, 7, 8)
 FORMAT_LATEST = max(FORMATS)
 # Format-6 pages written by the d66ad22..(format-7 bump) builds carry the
 # trace-pair FOCS layout under the old format word; --f6-trace decodes them.
@@ -493,10 +493,14 @@ def decode_trail(blob, label):
             # field read out of those words -- move count, 0x1B frames seen,
             # relaxation sample, body frame period, last 0x04 target -- is
             # suppressed on these pages rather than decoded as garbage.
+            # Format 8 ends the trace at sample 7 (w[13]) and spends w[14]
+            # on the churn arbitration fields -- live-target error, absorbed
+            # nudges, promotions -- and w[12]'s top byte on best_err.
             trace = w[1] >= 7 or (w[1] == 6 and F6_TRACE)
             if trace:
                 tr = []
-                for word in (w[6], w[10], w[11], w[13], w[14]):
+                for word in ((w[6], w[10], w[11], w[13]) if w[1] >= 8 else
+                             (w[6], w[10], w[11], w[13], w[14])):
                     tr.append(word & 0xFFFF)
                     tr.append((word >> 16) & 0xFFFF)
                 t04 = None
@@ -538,7 +542,16 @@ def decode_trail(blob, label):
             # redirect in flight at all -- it waits, or it sends a Stop.  All
             # the mid-move retargeting machinery is therefore untouched by
             # this camera, and that is worth knowing before tuning any of it.
-            print(f"         retargets {rt}")
+            if w[1] >= 8:
+                s16f = lambda v: v - (1 << 16) if v & 0x8000 else v
+                print(f"         retargets {rt}, absorbed "
+                      f"{(w[14] >> 8) & 0xFF}, promotions {w[14] & 0xFF}")
+                be = (w[12] >> 24) & 0xFF
+                print(f"         live-target err {s16f(w[14] >> 16):+d}, "
+                      "best_err "
+                      + ("not captured" if be == 0xFF else str(be)))
+            else:
+                print(f"         retargets {rt}")
             if trace:
                 # Unwritten flash reads 0; the zero drain after the last
                 # written sample would decode as a huge fake step.

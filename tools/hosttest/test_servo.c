@@ -1303,6 +1303,7 @@ static struct servo_cfg p28(void)
 	cfg.progress_ms         = 600;
 	cfg.churn_retargets     = 3;
 	cfg.churn_timeout_ms    = 700;
+	cfg.retarget_promote    = 48;
 	cfg.boost_up            = 64;
 	cfg.boost_max           = 1100;
 	return cfg;
@@ -1546,6 +1547,115 @@ static void check_servo28_churn_needs_three(void)
 	}
 }
 
+/* --- ABSORBED-DRIFT PROMOTION: the body nudging the target +-11 (under
+ * retarget_min 12) drags it without ever counting as a retarget.  Past
+ * retarget_promote (48, SIGNED net displacement vs the last reference)
+ * the leg's baselines re-ground; t_leg and n_retarget deliberately do
+ * not.  The crawl stays slow so 20 nudges fit inside one leg. */
+static int      absorb_calls, absorb_limit, absorb_sign, absorb_flip;
+static uint32_t absorb_last_ms, absorb_next;
+static uint8_t absorb_hook(int32_t *target)
+{
+	if (absorb_calls >= absorb_limit
+	    || host_millis < absorb_next) {
+		return 0;
+	}
+	absorb_next    = host_millis + 50;
+	absorb_last_ms = host_millis;
+	absorb_calls++;
+	*target += absorb_sign * 11;   /* +11 always, unless flipping */
+	if (absorb_flip) {
+		absorb_sign = -absorb_sign;
+	}
+	return 1;
+}
+static void check_servo28_absorb_promotes(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;   /* 20 nudges need ~1 s */
+	cfg.retarget_min = 12;      /* p28 defaults it to 0: all formal */
+	cfg.retarget     = absorb_hook;
+	absorb_calls = 0; absorb_limit = 20; absorb_sign = 1; absorb_flip = 0;
+	absorb_last_ms = 0; absorb_next = 0;
+	servo28_move_rel(2000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.n_promote != 4 || r.absorbed != 20) {
+		fail("servo28 absorb promote: promote %u absorbed %u "
+		     "(want 4 / 20)", r.n_promote, r.absorbed);
+	}
+	if (r.retargets != 0) {
+		fail("servo28 absorb promote: retargets %u -- promotion is "
+		     "not a body retarget", r.retargets);
+	}
+}
+/* +-11 ping-pong while the target stays far ahead of the mechanism: BOTH
+ * nudges absorb, the signed net stays put, nothing promotes.  The
+ * unsigned accumulator this replaces promotes here at nudge 5. */
+static void check_servo28_pingpong_no_promote(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget_min = 12;
+	cfg.retarget     = absorb_hook;
+	absorb_calls = 0; absorb_limit = 30; absorb_sign = 1; absorb_flip = 1;
+	absorb_last_ms = 0; absorb_next = 0;
+	servo28_move_rel(2000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.n_promote != 0) {
+		fail("servo28 pingpong no-promote: promoted %u times on "
+		     "zero net drift", r.n_promote);
+	}
+	if (r.absorbed != 30) {
+		fail("servo28 pingpong no-promote: absorbed %u (want 30)",
+		     r.absorbed);
+	}
+}
+/* Promotion must not extend the deadline: a promote-disabled twin over
+ * the SAME hook and mechanism.  The sim is deterministic, so the legs
+ * must match exactly -- the old control-run comparison measured the
+ * hook's cost, not promotion's. */
+static void check_servo28_promote_deadline_neutral(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result ra, rb;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget_min = 12;
+	cfg.retarget     = absorb_hook;
+	absorb_calls = 0; absorb_limit = 20; absorb_sign = 1; absorb_flip = 0;
+	absorb_last_ms = 0; absorb_next = 0;
+	servo28_move_rel(2000, &cfg, &ra);
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget_min       = 12;
+	cfg.retarget           = absorb_hook;
+	cfg.retarget_promote   = 2147483647;   /* never promotes */
+	absorb_calls = 0; absorb_sign = 1; absorb_flip = 0;
+	absorb_last_ms = 0; absorb_next = 0;
+	servo28_move_rel(2000, &cfg, &rb);
+	sim_counts_per_ms_per_duty = v;
+
+	if (ra.outcome != rb.outcome
+	    || (ra.ms > rb.ms + 5) || (rb.ms > ra.ms + 5)) {
+		fail("servo28 promote deadline-neutral: %u/%s vs %u/%s -- "
+		     "promotion moved the leg", ra.ms, NAME[ra.outcome],
+		     rb.ms, NAME[rb.outcome]);
+	}
+}
+
 int main(void)
 {
 	check_servo28_free_move();
@@ -1555,6 +1665,9 @@ int main(void)
 	check_servo28_retarget_restart();
 	check_servo28_churn_deadline();
 	check_servo28_churn_needs_three();
+	check_servo28_absorb_promotes();
+	check_servo28_pingpong_no_promote();
+	check_servo28_promote_deadline_neutral();
 	check_abort_stops_the_move();
 	check_retarget_small_same_way();
 	check_abort_silent_is_a_normal_move();

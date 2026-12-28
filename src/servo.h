@@ -427,6 +427,13 @@ struct servo_cfg {
 	 * after a leg ends, so the cut costs almost nothing. */
 	uint8_t  churn_retargets;
 	uint16_t churn_timeout_ms;
+	/* ABSORBED-DRIFT PROMOTION.  Nudges under retarget_min change the
+	 * target silently and unboundedly; past this much SIGNED net drift
+	 * (live target minus the target at the last formal retarget) the
+	 * leg's baselines -- leg_start, the progress watermark -- re-ground.
+	 * The deadline deliberately does NOT re-arm: the churn budget
+	 * watches the body's formal re-aims only.  0 disables. */
+	int32_t  retarget_promote;
 
 	/* A REVERSAL AT SPEED goes through the brake first, so the gears are
 	 * never driven against a mechanism still running the other way.  It
@@ -480,6 +487,13 @@ struct servo_result {
 	 * the progress watermark ends reports how close it got, which is
 	 * what says whether the watermark fired at a wall or mid-travel. */
 	int32_t  best_err;
+	/* The absorbed-drift bookkeeping: how many under-retarget_min
+	 * nudges the leg took silently, and how many times the accumulated
+	 * SIGNED drift crossed retarget_promote and re-grounded the leg's
+	 * baselines.  A promotion is not a body retarget -- the body sent
+	 * no new instruction -- so it keeps its own count. */
+	uint8_t  n_promote;
+	uint16_t absorbed;
 };
 
 void servo_move_rel(int32_t delta_counts, const struct servo_cfg *cfg,

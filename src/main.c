@@ -584,6 +584,7 @@ static const struct servo_cfg STOCK = {
 	.progress_ms = 600,
 	.churn_retargets = 3,
 	.churn_timeout_ms = 700,
+	.retarget_promote = 48,
 
 	/* A reversal faster than 5 counts/ms is braked down to 5 before the
 	 * drive turns round, to spare the gears -- including the first leg

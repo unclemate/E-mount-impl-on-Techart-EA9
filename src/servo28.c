@@ -125,6 +125,13 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	 * jitter cannot refresh it -- only real approach can. */
 	int32_t  best_err;
 	uint32_t t_progress;
+	/* The absorbed-drift reference: the target as of the last formal
+	 * retarget (or leg start).  Nudges under retarget_min move the
+	 * target away from it; net drift past retarget_promote re-grounds
+	 * the baselines. */
+	int32_t  drift_ref;
+	uint8_t  n_promote;
+	uint16_t n_absorbed;
 
 	/* The reversal brake window.  Only a genuine slam goes through it now;
 	 * see cfg->reverse_brake_above. */
@@ -156,6 +163,9 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	aim = target + (int32_t)leg_sign * cfg->aim_ahead;
 	best_err   = (leg_sign > 0) ? target - start : start - target;
 	t_progress = t0;
+	drift_ref  = target;
+	n_promote  = 0;
+	n_absorbed = 0;
 
 	if (!cfg->dry) {
 		motor_attach_pins();
@@ -249,6 +259,38 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					out->target = target;
 					aim         = target
 					              + (int32_t)leg_sign * cfg->aim_ahead;
+					/* The silent drag, and its bound: a
+					 * SIGNED net past retarget_promote
+					 * is a genuine re-aim the body
+					 * never formally sent, so the
+					 * baselines re-ground -- leg_start,
+					 * watermark, drift reference -- but
+					 * t_leg and n_retarget do NOT: the
+					 * deadline watches the body, not
+					 * its own echo.  Signed, because
+					 * an unsigned sum promotes on
+					 * +-11 ping-pong with zero net
+					 * drift. */
+					if (n_absorbed < 65535u) {
+						n_absorbed += 1;
+					}
+					if (cfg->retarget_promote) {
+						int32_t net = nt - drift_ref;
+						if (net < 0) {
+							net = -net;
+						}
+						if (net >= cfg->retarget_promote) {
+							leg_start  = pos;
+							t_progress = now;
+							best_err   = (leg_sign > 0)
+							             ? target - pos
+							             : pos - target;
+							drift_ref  = nt;
+							if (n_promote < 255u) {
+								n_promote++;
+							}
+						}
+					}
 				} else if (change > cfg->retarget_min) {
 					int16_t ns = (nt >= pos) ? 1 : -1;
 					/* Captured BEFORE leg_sign is updated.
@@ -280,6 +322,7 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					best_err    = (ns > 0) ? target - pos
 					                       : pos - target;
 					t_progress  = now;
+					drift_ref   = nt;
 					/* A re-aim that arrives while the
 					 * mechanism is measured-stalled hands
 					 * the start kick back: at rest at a
@@ -628,5 +671,7 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	}
 	out->duty_first = duty_first;
 	out->best_err   = best_err;
+	out->n_promote  = n_promote;
+	out->absorbed   = n_absorbed;
 	out->ms         = (uint16_t)(millis() - t0);
 }

@@ -419,6 +419,14 @@ struct servo_cfg {
 	 * not.  600 ms outlasts the longest measured overshoot correction
 	 * (the reverse brake's 100 ms bound).  0 disables it. */
 	uint16_t progress_ms;
+	/* THE CHURN BUDGET.  Once the body has re-aimed a leg this many
+	 * times, the leg deadline drops from timeout_ms to this: every
+	 * re-aim resets the deadline timer, so a body re-aiming every
+	 * ~32 ms would otherwise keep one leg alive for seconds (the A7C2
+	 * 2.12.2 3528 ms leg).  The body sends its next target 20-90 ms
+	 * after a leg ends, so the cut costs almost nothing. */
+	uint8_t  churn_retargets;
+	uint16_t churn_timeout_ms;
 
 	/* A REVERSAL AT SPEED goes through the brake first, so the gears are
 	 * never driven against a mechanism still running the other way.  It

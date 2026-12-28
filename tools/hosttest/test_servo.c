@@ -12,6 +12,7 @@
 extern double sim_pos;
 extern int sim_stop_lo, sim_stop_hi, sim_breakaway, sim_kinetic, sim_kinetic_rev, sim_encoder_stuck, sim_noise;
 extern int sim_stick_lo, sim_stick_hi, sim_stick_extra;
+extern double sim_counts_per_ms_per_duty;
 extern double sim_encoder_gain;
 extern uint32_t host_millis;
 void sim_reset(void);
@@ -1300,6 +1301,8 @@ static struct servo_cfg p28(void)
 	cfg.total_ms            = 5000;
 	cfg.ends_settle         = 0;
 	cfg.progress_ms         = 600;
+	cfg.churn_retargets     = 3;
+	cfg.churn_timeout_ms    = 700;
 	cfg.boost_up            = 64;
 	cfg.boost_max           = 1100;
 	return cfg;
@@ -1465,6 +1468,84 @@ static void check_servo28_retarget_restart(void)
 	}
 }
 
+/* --- THE CHURN BUDGET: a leg the body keeps re-aiming must end ~700 ms
+ * after its LAST re-aim, not 3000 ms after the first.  The mechanism is
+ * slowed ~40x so it cannot simply arrive and end the question --
+ * sim_counts_per_ms_per_duty, which sim_reset does NOT restore, so every
+ * test saves and restores it by hand.  One hook: +40 (a formal retarget)
+ * every 50 ms until its call limit, then quiet. */
+static int      churn_calls, churn_limit;
+static uint32_t churn_last_ms, churn_next;
+static double   crawl_slow(void)
+{
+	double v = sim_counts_per_ms_per_duty;
+	sim_counts_per_ms_per_duty = v / 40.0;
+	return v;
+}
+static uint8_t churn_hook(int32_t *target)
+{
+	if (churn_calls >= churn_limit || host_millis < churn_next) {
+		return 0;
+	}
+	churn_next    = host_millis + 50;
+	churn_last_ms = host_millis;
+	churn_calls++;
+	*target += 40;
+	return 1;
+}
+static void check_servo28_churn_deadline(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	churn_calls = 0; churn_limit = 3; churn_last_ms = 0; churn_next = 0;
+	cfg.retarget = churn_hook;
+	servo28_move_rel(2000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.retargets < 3 || r.outcome != SERVO_TIMEOUT) {
+		fail("servo28 churn deadline: %s after %u retargets",
+		     NAME[r.outcome], r.retargets);
+	}
+	if (r.ms > churn_last_ms + cfg.churn_timeout_ms + 50) {
+		fail("servo28 churn deadline: %u ms, budget not armed "
+		     "(last retarget %u ms)", r.ms, churn_last_ms);
+	}
+}
+/* Two re-aims must NOT arm it.  Twin runs over the same crawl; the
+ * outcome split is the discriminator (the crawl keeps Guard 1's
+ * watermark refreshed, so neither twin dies at 600 ms). */
+static void check_servo28_churn_needs_three(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r2, r3;
+	double v = crawl_slow();
+
+	sim_reset();
+	churn_calls = 0; churn_limit = 2; churn_last_ms = 0; churn_next = 0;
+	cfg.retarget = churn_hook;
+	servo28_move_rel(2000, &cfg, &r2);
+
+	sim_reset();
+	churn_calls = 0; churn_limit = 3; churn_last_ms = 0; churn_next = 0;
+	cfg.retarget = churn_hook;
+	servo28_move_rel(2000, &cfg, &r3);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r2.outcome != SERVO_OK || r2.ms < 1500) {
+		fail("servo28 churn needs-three: 2-retarget twin %s at %u ms",
+		     NAME[r2.outcome], r2.ms);
+	}
+	if (r3.outcome != SERVO_TIMEOUT
+	    || r3.ms > churn_last_ms + cfg.churn_timeout_ms + 50) {
+		fail("servo28 churn needs-three: 3-retarget twin %s at %u ms "
+		     "(last retarget %u ms)", NAME[r3.outcome], r3.ms,
+		     churn_last_ms);
+	}
+}
+
 int main(void)
 {
 	check_servo28_free_move();
@@ -1472,6 +1553,8 @@ int main(void)
 	check_servo28_stiff_start();
 	check_servo28_end_stop();
 	check_servo28_retarget_restart();
+	check_servo28_churn_deadline();
+	check_servo28_churn_needs_three();
 	check_abort_stops_the_move();
 	check_retarget_small_same_way();
 	check_abort_silent_is_a_normal_move();

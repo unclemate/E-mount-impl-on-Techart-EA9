@@ -416,7 +416,16 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			break;
 		}
 
-		if ((uint32_t)(now - t_leg) >= cfg->timeout_ms) {
+		/* The deadline, scaled by churn: every formal re-aim resets
+		 * t_leg, so a body re-aiming every ~32 ms would otherwise
+		 * keep one leg alive far past timeout_ms.  Once it has
+		 * re-aimed churn_retargets times, the leg owes completion
+		 * within churn_timeout_ms of its last re-aim -- the body
+		 * sends its next target 20-90 ms later anyway. */
+		if ((uint32_t)(now - t_leg) >=
+		    (n_retarget >= cfg->churn_retargets
+		         ? cfg->churn_timeout_ms
+		         : cfg->timeout_ms)) {
 			out->outcome = SERVO_TIMEOUT;
 			break;
 		}

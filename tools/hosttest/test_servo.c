@@ -1656,6 +1656,59 @@ static void check_servo28_promote_deadline_neutral(void)
 	}
 }
 
+/* THE PROMOTION MUST NOT EXTEND THE DEADLINE, under an armed churn
+ * budget.  The deadline-neutral twin above ends by arrival, where a
+ * t_leg reset is invisible -- Fable's probe (insert `t_leg = now;` in
+ * the promotion block) survived it.  Here: three formal re-aims arm the
+ * budget, then +11 nudges promote inside the budget's window, and the
+ * crawl is too slow to arrive.  The leg must die at the budget: last
+ * formal retarget + 700 ms, promotion or not. */
+static int      mix_calls;
+static uint32_t mix_last_ms, mix_next, mix_abs_next;
+static uint8_t mix_hook(int32_t *target)
+{
+	if (mix_calls < 3) {
+		if (host_millis < mix_next) {
+			return 0;
+		}
+		mix_next    = host_millis + 50;
+		mix_last_ms = host_millis;
+		mix_calls++;
+		*target += 40;             /* formal: over retarget_min */
+		return 1;
+	}
+	if (host_millis < mix_abs_next) {
+		return 0;
+	}
+	mix_abs_next = host_millis + 100;
+	*target += 11;                 /* absorbed: under retarget_min */
+	return 1;
+}
+static void check_servo28_promote_churn_bound(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 80.0;   /* too slow to arrive */
+	cfg.retarget_min = 12;
+	cfg.retarget     = mix_hook;
+	mix_calls = 0; mix_last_ms = 0; mix_next = 0; mix_abs_next = 0;
+	servo28_move_rel(4000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.outcome != SERVO_TIMEOUT || r.n_promote < 1) {
+		fail("servo28 promote churn bound: %s with %u promotions",
+		     NAME[r.outcome], r.n_promote);
+	}
+	if (r.ms > mix_last_ms + cfg.churn_timeout_ms + 50) {
+		fail("servo28 promote churn bound: %u ms, budget not armed "
+		     "(last formal retarget %u ms) -- promotion re-armed "
+		     "the deadline", r.ms, mix_last_ms);
+	}
+}
+
 int main(void)
 {
 	check_servo28_free_move();
@@ -1668,6 +1721,7 @@ int main(void)
 	check_servo28_absorb_promotes();
 	check_servo28_pingpong_no_promote();
 	check_servo28_promote_deadline_neutral();
+	check_servo28_promote_churn_bound();
 	check_abort_stops_the_move();
 	check_retarget_small_same_way();
 	check_abort_silent_is_a_normal_move();

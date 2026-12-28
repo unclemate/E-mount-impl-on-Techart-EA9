@@ -123,13 +123,23 @@ def summarise_motor(motr, dry=False):
     for -- the one where the motor finally moved."""
     if not motr:
         return
+    # Step 0 with boot timing in w[4] is the homing record (main.c writes the
+    # handshake ts / settle length there); drive-step snapshots are the rest.
+    # A load-test verdict on homing data was fabricated.
+    rows = [p for p in sorted(motr)
+            if not (motr[p][15] == 0 and motr[p][4] != 0)]
+    if not rows:
+        print("\n--- supply under motor load ---\n"
+              "  (MOTR pages here are homing records, not drive snapshots\n"
+              "  -- this build carries no load-test data)\n")
+        return
     if dry:
         print("\n--- CONTROL RUN: the coils were never energised ---")
     else:
         print("\n--- supply under motor load ---")
     base = None
     moved = False
-    for p in sorted(motr):
+    for p in rows:
         mw = motr[p]
         duty = mw[4] - (1 << 32) if mw[4] >> 31 else mw[4]
         eb = mw[8] - (1 << 32) if mw[8] >> 31 else mw[8]
@@ -530,6 +540,10 @@ def decode_trail(blob, label):
             # this camera, and that is worth knowing before tuning any of it.
             print(f"         retargets {rt}")
             if trace:
+                # Unwritten flash reads 0; the zero drain after the last
+                # written sample would decode as a huge fake step.
+                while len(tr) > 2 and tr[-1] == 0:
+                    tr.pop()
                 d = [tr[i + 1] - tr[i] for i in range(len(tr) - 1)]
                 print("         trace 8 ms: "
                       + " ".join(f"{v:+d}" for v in d))
@@ -868,7 +882,7 @@ def decode_trail(blob, label):
                       + ("carries the aperture" if on else "stays zero")
                       + ("   (the body asked for it)" if on
                          else "   (the body did not ask for it)"))
-                if bool(pl1 & 0x80) == bool(on):
+                if bool(pl1 & 0x80) != bool(on):
                     print("         *** the decoded bit and the flag disagree ***")
             continue
         if w[2] == NORM:

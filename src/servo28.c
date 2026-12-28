@@ -120,6 +120,11 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	int32_t  duty    = 0;
 	int32_t  boost   = 0;      /* the climbing floor; see servo.h */
 	uint8_t  n_still = 0;      /* consecutive steps meeting the arrival test */
+	/* The progress watermark: the closest folded error ever reached, and
+	 * when it last improved by more than the noise band.  Noise-band
+	 * jitter cannot refresh it -- only real approach can. */
+	int32_t  best_err;
+	uint32_t t_progress;
 
 	/* The reversal brake window.  Only a genuine slam goes through it now;
 	 * see cfg->reverse_brake_above. */
@@ -149,6 +154,8 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	out->trace_ms       = SERVO_TRACE_MS;
 
 	aim = target + (int32_t)leg_sign * cfg->aim_ahead;
+	best_err   = (leg_sign > 0) ? target - start : start - target;
+	t_progress = t0;
 
 	if (!cfg->dry) {
 		motor_attach_pins();
@@ -194,6 +201,18 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			}
 			last        = pos;
 			t_last_move = now;
+		}
+		/* THE PROGRESS WATERMARK.  Folded error, positive short of
+		 * the target and negative past it; only real approach moves
+		 * it.  A braked reversal is not progress, so holding does
+		 * not refresh -- the brake bound keeps that window short. */
+		if (!holding) {
+			int32_t err_now = (leg_sign > 0) ? target - pos
+			                                 : pos - target;
+			if (err_now < best_err - cfg->noise) {
+				best_err   = err_now;
+				t_progress = now;
+			}
 		}
 
 		/* How far past the target it has been, in the direction it was
@@ -258,6 +277,9 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					              + (int32_t)ns * cfg->aim_ahead;
 					t_leg       = now;
 					t_last_move = now;
+					best_err    = (ns > 0) ? target - pos
+					                       : pos - target;
+					t_progress  = now;
 					/* A re-aim that arrives while the
 					 * mechanism is measured-stalled hands
 					 * the start kick back: at rest at a
@@ -422,6 +444,23 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			break;
 		}
 
+		/* NO PROGRESS for progress_ms -- the watermark's own verdict.
+		 * It cannot be fooled by noise-band jitter, only by real
+		 * approach, so reaching here means the mechanism has been
+		 * fighting something for the whole window: landed near
+		 * enough (settle_counts) or genuinely stuck.  0 disables. */
+		if (cfg->progress_ms
+		    && (uint32_t)(now - t_progress) >= cfg->progress_ms) {
+			int32_t err = target - pos;
+			if (err < 0) {
+				err = -err;
+			}
+			out->outcome = (cfg->settle_counts
+			                && err <= cfg->settle_counts)
+			               ? SERVO_OK : SERVO_STALL;
+			break;
+		}
+
 		/* --- THE CONTROL STEP, at a fixed rate -------------------- */
 		if (!holding && (uint32_t)(now - t_ctl) >= SERVO_STEP_MS) {
 			int32_t dt = (int32_t)(now - t_ctl);
@@ -579,5 +618,6 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 		cfg->pump(out->end);
 	}
 	out->duty_first = duty_first;
+	out->best_err   = best_err;
 	out->ms         = (uint16_t)(millis() - t0);
 }

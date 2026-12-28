@@ -581,6 +581,7 @@ static const struct servo_cfg STOCK = {
 	.abort        = focus_abort,
 	.retarget     = focus_retarget,
 	.retarget_min = 12,
+	.progress_ms = 600,
 
 	/* A reversal faster than 5 counts/ms is braked down to 5 before the
 	 * drive turns round, to spare the gears -- including the first leg

@@ -412,6 +412,13 @@ struct servo_cfg {
 	uint8_t (*retarget)(int32_t *target);
 	uint8_t (*abort)(void);
 	int32_t  retarget_min;
+	/* THE PROGRESS WATERMARK -- the stall detector jitter cannot fool.
+	 * A leg that has not come `noise` counts closer to its target for
+	 * this long is ended: OK when it is within settle_counts (running
+	 * out of ways to get closer is not a failure), STALL when it is
+	 * not.  600 ms outlasts the longest measured overshoot correction
+	 * (the reverse brake's 100 ms bound).  0 disables it. */
+	uint16_t progress_ms;
 
 	/* A REVERSAL AT SPEED goes through the brake first, so the gears are
 	 * never driven against a mechanism still running the other way.  It
@@ -461,6 +468,10 @@ struct servo_result {
 	 * asked for is not a fault if these say why. */
 	uint8_t  retargets;
 	int32_t  target;
+	/* The closest folded error-to-target the leg ever reached.  A leg
+	 * the progress watermark ends reports how close it got, which is
+	 * what says whether the watermark fired at a wall or mid-travel. */
+	int32_t  best_err;
 };
 
 void servo_move_rel(int32_t delta_counts, const struct servo_cfg *cfg,

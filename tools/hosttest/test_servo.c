@@ -1299,6 +1299,7 @@ static struct servo_cfg p28(void)
 	cfg.reverse_brake_above = 5000;
 	cfg.total_ms            = 5000;
 	cfg.ends_settle         = 0;
+	cfg.progress_ms         = 600;
 	cfg.boost_up            = 64;
 	cfg.boost_max           = 1100;
 	return cfg;
@@ -1326,6 +1327,43 @@ static void check_servo28_free_move(void)
 	if (r.peak_overshoot > 20) {
 		fail("servo28 free move overshot %d (today: 7)",
 		     r.peak_overshoot);
+	}
+}
+
+/* A leg whose encoder never moves while its readings jitter inside the
+ * noise band must end at the progress watermark: OK when the error is
+ * within settle_counts, STALL when it is not.  Today both run to TIMEOUT
+ * 3000 -- jitter crossings keep t_last_move alive, so stall_ms never
+ * expires.  The start reading itself jitters +-9, so the error swings
+ * 25..43: the OK variant uses settle_counts 100 so every trigger instant
+ * lands OK, the STALL twin uses 5 so none does. */
+static void check_servo28_jitter_settles(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+
+	sim_reset();
+	sim_encoder_stuck = 1;
+	sim_noise         = 9;
+	cfg.settle_counts = 100;
+	servo28_move_rel(-35, &cfg, &r);
+	if (r.outcome != SERVO_OK) {
+		fail("servo28 jitter settles: %s at %u ms -- the watermark "
+		     "did not land it", NAME[r.outcome], r.ms);
+	}
+	if (r.ms < 595 || r.ms > 640) {
+		fail("servo28 jitter settles: ended at %u ms (want ~600)",
+		     r.ms);
+	}
+
+	sim_reset();
+	sim_encoder_stuck = 1;
+	sim_noise         = 9;
+	cfg.settle_counts = 5;
+	servo28_move_rel(-35, &cfg, &r);
+	if (r.outcome != SERVO_STALL || r.ms < 595 || r.ms > 640) {
+		fail("servo28 jitter stall twin: %s at %u ms",
+		     NAME[r.outcome], r.ms);
 	}
 }
 
@@ -1430,6 +1468,7 @@ static void check_servo28_retarget_restart(void)
 int main(void)
 {
 	check_servo28_free_move();
+	check_servo28_jitter_settles();
 	check_servo28_stiff_start();
 	check_servo28_end_stop();
 	check_servo28_retarget_restart();

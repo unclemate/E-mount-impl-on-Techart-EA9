@@ -19,6 +19,7 @@ same rows with a different magic, and an older run's pages are skipped rather
 than decoded -- an earlier decoder did decode stale rows and reported movement
 that never happened (NOTES.md §17).
 """
+import argparse
 import struct
 import sys
 
@@ -28,8 +29,11 @@ MAGIC = 0x544F5250
 # run when the firmware went to format 2 and this constant did not -- the boot
 # tally said the run had reached PA23 while its slot decoded as empty.
 # Acceptance is a range; per-field meaning is gated separately, where it changed.
-FORMATS = (1, 2, 3, 4, 5, 6)
+FORMATS = (1, 2, 3, 4, 5, 6, 7, 8)
 FORMAT_LATEST = max(FORMATS)
+# Format-6 pages written by the d66ad22..(format-7 bump) builds carry the
+# trace-pair FOCS layout under the old format word; --f6-trace decodes them.
+F6_TRACE = False
 NORM = 0x4E4F524D
 CHK  = 0x4348_4B21
 CAP  = 0x43415000
@@ -119,13 +123,23 @@ def summarise_motor(motr, dry=False):
     for -- the one where the motor finally moved."""
     if not motr:
         return
+    # Step 0 with boot timing in w[4] is the homing record (main.c writes the
+    # handshake ts / settle length there); drive-step snapshots are the rest.
+    # A load-test verdict on homing data was fabricated.
+    rows = [p for p in sorted(motr)
+            if not (motr[p][15] == 0 and motr[p][4] != 0)]
+    if not rows:
+        print("\n--- supply under motor load ---\n"
+              "  (MOTR pages here are homing records, not drive snapshots\n"
+              "  -- this build carries no load-test data)\n")
+        return
     if dry:
         print("\n--- CONTROL RUN: the coils were never energised ---")
     else:
         print("\n--- supply under motor load ---")
     base = None
     moved = False
-    for p in sorted(motr):
+    for p in rows:
         mw = motr[p]
         duty = mw[4] - (1 << 32) if mw[4] >> 31 else mw[4]
         eb = mw[8] - (1 << 32) if mw[8] >> 31 else mw[8]
@@ -473,9 +487,32 @@ def decode_trail(blob, label):
         if w[2] == FOCS:
             delta = w[4] - (1 << 32) if w[4] >> 31 else w[4]
             tgt, got = w[5] >> 16, w[5] & 0xFFFF
-            t04 = w[6] >> 16
-            moves, seen = w[14] & 0xFFFF, w[14] >> 16
-            print(f"page {p:2d}  {tag}  FOCUS move #{moves} at t={w[3]} ms")
+            # Format 7 -- and the d66ad22..bump builds that reused format 6
+            # for it (--f6-trace): w[6], w[10], w[11], w[13], w[14] carry the
+            # 10-sample per-move encoder trace, 8 ms apart.  Every legacy
+            # field read out of those words -- move count, 0x1B frames seen,
+            # relaxation sample, body frame period, last 0x04 target -- is
+            # suppressed on these pages rather than decoded as garbage.
+            # Format 8 ends the trace at sample 7 (w[13]) and spends w[14]
+            # on the churn arbitration fields -- live-target error, absorbed
+            # nudges, promotions -- and w[12]'s top byte on best_err.
+            trace = w[1] >= 7 or (w[1] == 6 and F6_TRACE)
+            if trace:
+                tr = []
+                for word in ((w[6], w[10], w[11], w[13]) if w[1] >= 8 else
+                             (w[6], w[10], w[11], w[13], w[14])):
+                    tr.append(word & 0xFFFF)
+                    tr.append((word >> 16) & 0xFFFF)
+                t04 = None
+                moves = seen = None
+            else:
+                t04 = w[6] >> 16
+                moves, seen = w[14] & 0xFFFF, w[14] >> 16
+            if moves is not None:
+                print(f"page {p:2d}  {tag}  FOCUS move #{moves} "
+                      f"at t={w[3]} ms")
+            else:
+                print(f"page {p:2d}  {tag}  FOCUS move at t={w[3]} ms")
             print(f"         0x1B target {tgt}  ->  reported {got} on arrival"
                   f"   ({delta:+d} counts commanded)")
             outc = OUTCOMES
@@ -505,14 +542,31 @@ def decode_trail(blob, label):
             # redirect in flight at all -- it waits, or it sends a Stop.  All
             # the mid-move retargeting machinery is therefore untouched by
             # this camera, and that is worth knowing before tuning any of it.
-            print(f"         retargets {rt}")
+            if w[1] >= 8:
+                s16f = lambda v: v - (1 << 16) if v & 0x8000 else v
+                print(f"         retargets {rt}, absorbed "
+                      f"{(w[14] >> 8) & 0xFF}, promotions {w[14] & 0xFF}")
+                be = (w[12] >> 24) & 0xFF
+                print(f"         live-target err {s16f(w[14] >> 16):+d}, "
+                      "best_err "
+                      + ("not captured" if be == 0xFF else str(be)))
+            else:
+                print(f"         retargets {rt}")
+            if trace:
+                # Unwritten flash reads 0; the zero drain after the last
+                # written sample would decode as a huge fake step.
+                while len(tr) > 2 and tr[-1] == 0:
+                    tr.pop()
+                d = [tr[i + 1] - tr[i] for i in range(len(tr) - 1)]
+                print("         trace 8 ms: "
+                      + " ".join(f"{v:+d}" for v in d))
             # Format 6: w[13] is the post-move relaxation sample -- over the
             # 150 ms after the servo braked and the completion event went
             # out, the smallest and largest encoder drift from the servo's
             # end, signed 16-bit halves.  This is the drift a shot taken on
             # the completion event sees; a systematic negative value is the
             # mechanism falling back toward the approach side.
-            if w[1] >= 6:
+            elif w[1] >= 6:
                 s13 = lambda v: v - (1 << 16) if v & 0x8000 else v
                 lo, hi = s13(w[13] >> 16), s13(w[13] & 0xFFFF)
                 print(f"         relax 150 ms: {lo:+d}..{hi:+d} counts "
@@ -521,7 +575,7 @@ def decode_trail(blob, label):
             # format 3.  Reading it as a frame period on an older page would
             # print a plausible number built out of an unrelated counter, so
             # it is gated on the page's own format word.
-            if w[1] >= 3:
+            elif w[1] >= 3:
                 per, pern = (w[6] >> 8) & 0xFF, w[6] & 0xFF
                 print("         body frame period "
                       + (f"{per} ms ({pern} samples accepted)" if pern
@@ -545,10 +599,13 @@ def decode_trail(blob, label):
                 src = OPS.get(srcn, f"?{srcn}")
             else:
                 src = {1: "0x1B", 2: "0x04"}.get(srcn, f"?{srcn}")
+            tail = f"   (0x04 targets: {w[15] & 0xFFFF}"
+            if not trace:
+                tail = (f"   (0x1B frames seen: {seen},"
+                        f" 0x04 targets: {w[15] & 0xFFFF}"
+                        + (f", last {t04}" if w[15] & 0xFFFF else ""))
             print(f"         {'instruction' if w[1] >= 4 else 'commanded via'}"
-                  f" {src}   (0x1B frames seen: {seen},"
-                  f" 0x04 targets: {w[15] & 0xFFFF}"
-                  + (f", last {t04}" if w[15] & 0xFFFF else "") + ")")
+                  f" {src}" + tail + ")")
             if retgt:
                 print(f"         REDIRECTED {retgt}x mid-move -- the move that "
                       f"ran is not the one commanded above")
@@ -838,7 +895,7 @@ def decode_trail(blob, label):
                       + ("carries the aperture" if on else "stays zero")
                       + ("   (the body asked for it)" if on
                          else "   (the body did not ask for it)"))
-                if bool(pl1 & 0x80) == bool(on):
+                if bool(pl1 & 0x80) != bool(on):
                     print("         *** the decoded bit and the flag disagree ***")
             continue
         if w[2] == NORM:
@@ -1102,7 +1159,16 @@ SLOT_SIZE = 0x800
 
 
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else "dumps/proto.bin"
+    global F6_TRACE
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("dump", nargs="?", default="dumps/proto.bin")
+    ap.add_argument("--f6-trace", action="store_true",
+                    help="decode format-6 FOCS pages as the trace-pair "
+                         "layout (d66ad22..format-7 builds reused the old "
+                         "format word for it)")
+    args = ap.parse_args()
+    F6_TRACE = args.f6_trace
+    path = args.dump
     blob = open(path, "rb").read()
     slots = max(1, (len(blob) - 0x100) // SLOT_SIZE)
 

@@ -581,6 +581,12 @@ static const struct servo_cfg STOCK = {
 	.abort        = focus_abort,
 	.retarget     = focus_retarget,
 	.retarget_min = 12,
+	.progress_ms = 600,
+	.churn_retargets = 3,
+	.churn_timeout_ms = 700,
+	.retarget_promote = 48,
+	.bigcmd_threshold = 400,
+	.lockout_ms = 350,
 
 	/* A reversal faster than 5 counts/ms is braked down to 5 before the
 	 * drive turns round, to spare the gears -- including the first leg
@@ -1940,16 +1946,29 @@ static uint8_t focus_run(int32_t want, uint16_t target_u,
 	w[11] = ((uint32_t)(r.trace_n > 5 ? r.trace[5] : 0) << 16)
 	        | (r.trace_n > 4 ? r.trace[4] : 0);
 	w[12] = ((uint32_t)r.outcome << 16) | r.ms;
+	/* best_err byte, clamped into [0,254]; 0xFF reserved as "not
+	 * captured" -- the contract the decoder states too. */
+	{
+		uint32_t be = (r.best_err < 0)
+		              ? 0u
+		              : (r.best_err > 254 ? 254u
+		                                    : (uint32_t)r.best_err);
+
+		w[12] |= be << 24;
+	}
 	/* Format 6: the relaxation sample replaces the boot words -- those are
 	 * in the tally row already.  The 150 ms it takes is a debug-image-only
 	 * cost (release returns at once) and it elapses with the motor braked,
 	 * before the completion event goes out, so it measures exactly the
 	 * drift a shot taken on that event would see. */
-	{   /* exp: trace pairs 6..9 replace the relax sample and the boot
-		 * words -- 10 samples at 64 ms spans a full move, and dropping
-		 * the relax call also removes its 150 ms debug-only stall. */
+	{   /* exp: trace pairs 6..7 in w[13] -- format 8 ends the trace at
+		 * sample 7 (56 ms; every measured kick released by 32) and
+		 * spends w[14] on the churn arbitration fields: the error
+		 * against the LIVE target (the commanded one was often
+		 * replaced mid-chase -- the A7C2 2.12.2 legs), the silent
+		 * nudge count and the promotion count. */
 		unsigned k;
-		for (k = 6; k < 10; k++) {
+		for (k = 6; k < 8; k++) {
 			uint32_t pair;
 
 			if (k + 1 < r.trace_n) {
@@ -1962,9 +1981,20 @@ static uint8_t focus_run(int32_t want, uint16_t target_u,
 			}
 			if (k == 6) {
 				w[13] = pair;
-			} else if (k == 8) {
-				w[14] = pair;
 			}
+		}
+		{
+			int32_t live = r.target - r.end;
+
+			if (live > 32767) {
+				live = 32767;
+			}
+			if (live < -32768) {
+				live = -32768;
+			}
+			w[14] = ((uint32_t)(uint16_t)(int16_t)live << 16)
+			        | ((uint32_t)(r.absorbed & 0xFF) << 8)
+			        | (r.n_promote & 0xFF);
 		}
 	}
 	w[15] = ((uint32_t)g_last_op << 24) | ((uint32_t)r.retargets << 16)

@@ -412,6 +412,38 @@ struct servo_cfg {
 	uint8_t (*retarget)(int32_t *target);
 	uint8_t (*abort)(void);
 	int32_t  retarget_min;
+	/* THE PROGRESS WATERMARK -- the stall detector jitter cannot fool.
+	 * A leg that has not come `noise` counts closer to its target for
+	 * this long is ended: OK when it is within settle_counts (running
+	 * out of ways to get closer is not a failure), STALL when it is
+	 * not.  600 ms outlasts the longest measured overshoot correction
+	 * (the reverse brake's 100 ms bound).  0 disables it. */
+	uint16_t progress_ms;
+	/* THE CHURN BUDGET.  Once the body has re-aimed a leg this many
+	 * times, the leg deadline drops from timeout_ms to this: every
+	 * re-aim resets the deadline timer, so a body re-aiming every
+	 * ~32 ms would otherwise keep one leg alive for seconds (the A7C2
+	 * 2.12.2 3528 ms leg).  The body sends its next target 20-90 ms
+	 * after a leg ends, so the cut costs almost nothing. */
+	uint8_t  churn_retargets;
+	uint16_t churn_timeout_ms;
+	/* ABSORBED-DRIFT PROMOTION.  Nudges under retarget_min change the
+	 * target silently and unboundedly; past this much SIGNED net drift
+	 * (live target minus the target at the last formal retarget) the
+	 * leg's baselines -- leg_start, the progress watermark -- re-ground.
+	 * The deadline deliberately does NOT re-arm: the churn budget
+	 * watches the body's formal re-aims only.  0 disables. */
+	int32_t  retarget_promote;
+	/* THE BIG-COMMAND LOCKOUT.  A leg commanded at least this many
+	 * counts is the body reframing; while it sweeps, the body's interim
+	 * re-aims are its AF loop judging mid-transition frames -- noise
+	 * (field: a -1843 sweep drew 75 re-aims at the per-frame cadence
+	 * and 2 s of grind).  Formal re-aims are dropped for lockout_ms
+	 * after leg start; the body re-sends its settled wish 20-90 ms
+	 * after the leg ends, so nothing is lost, only deferred.  Threshold
+	 * 0 disables. */
+	int32_t  bigcmd_threshold;
+	uint16_t lockout_ms;
 
 	/* A REVERSAL AT SPEED goes through the brake first, so the gears are
 	 * never driven against a mechanism still running the other way.  It
@@ -461,6 +493,17 @@ struct servo_result {
 	 * asked for is not a fault if these say why. */
 	uint8_t  retargets;
 	int32_t  target;
+	/* The closest folded error-to-target the leg ever reached.  A leg
+	 * the progress watermark ends reports how close it got, which is
+	 * what says whether the watermark fired at a wall or mid-travel. */
+	int32_t  best_err;
+	/* The absorbed-drift bookkeeping: how many under-retarget_min
+	 * nudges the leg took silently, and how many times the accumulated
+	 * SIGNED drift crossed retarget_promote and re-grounded the leg's
+	 * baselines.  A promotion is not a body retarget -- the body sent
+	 * no new instruction -- so it keeps its own count. */
+	uint8_t  n_promote;
+	uint16_t absorbed;
 };
 
 void servo_move_rel(int32_t delta_counts, const struct servo_cfg *cfg,

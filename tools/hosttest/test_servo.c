@@ -12,6 +12,7 @@
 extern double sim_pos;
 extern int sim_stop_lo, sim_stop_hi, sim_breakaway, sim_kinetic, sim_kinetic_rev, sim_encoder_stuck, sim_noise;
 extern int sim_stick_lo, sim_stick_hi, sim_stick_extra;
+extern double sim_counts_per_ms_per_duty;
 extern double sim_encoder_gain;
 extern uint32_t host_millis;
 void sim_reset(void);
@@ -1273,8 +1274,581 @@ static void check_no_retarget_unchanged(void)
 	}
 }
 
+/* --- servo28: the profile servo the firmware actually runs -------------
+ *
+ * The A7C2 trail (2026-12-26) shows legs sitting motionless for their first
+ * 72 ms at duty 409..1280: the one-step feedforward kick collapses before the
+ * mechanism breaks away, and the boost at 12/step is too slow to cover the
+ * real breakaway band inside stall_ms.  These checks pin the replacement --
+ * the kick held across the stall, released by MEASURED motion -- and the
+ * regression its first draft had: a release on the noise band that kept
+ * ~1280 duty applied 10-15 ms into every ordinary move (free 44-count move
+ * 68 -> 113 ms, overshoot 7 -> 18). */
+
+/* SAFE with the fields the shipped afc28/STOCK differ in, plus the A/B
+ * candidate's boost constants (64/1100).  Measured on the sim (2026-12-27,
+ * /tmp/probe28c): the kick alone at the shipped 12/800 is NOT shippable --
+ * free 44-count move 243 ms against 68 today, and the stiff band still
+ * crawls 618 ms -- while 64/1100 keeps free moves at 78 ms and turns the
+ * stiff band into an arrival.  The A7M3 session validates this config's
+ * feel before anything ships. */
+static struct servo_cfg p28(void)
+{
+	struct servo_cfg cfg = SAFE;
+
+	cfg.reverse_brake_ms    = 100;
+	cfg.reverse_brake_above = 5000;
+	cfg.total_ms            = 5000;
+	cfg.ends_settle         = 0;
+	cfg.progress_ms         = 600;
+	cfg.churn_retargets     = 3;
+	cfg.churn_timeout_ms    = 700;
+	cfg.retarget_promote    = 48;
+	cfg.boost_up            = 64;
+	cfg.boost_max           = 1100;
+	return cfg;
+}
+
+/* A move with no stiff spot must stay fast: step 1 of the kick is
+ * byte-identical to today's, and measured motion releases it after a step
+ * or two.  Overshoot rides a few counts hotter than today's 7 (13 on this
+ * move) -- that is part of what the A7M3 shoot judges. */
+static void check_servo28_free_move(void)
+{
+	struct servo_cfg cfg = p28();
+	struct servo_result r;
+
+	sim_reset();
+	servo28_move_rel(44, &cfg, &r);
+
+	if (r.outcome != SERVO_OK) {
+		fail("servo28 free move: %s", NAME[r.outcome]);
+	}
+	if (r.ms > 90) {
+		fail("servo28 free move took %u ms (today: 68) -- the kick "
+		     "is riding past breakaway", r.ms);
+	}
+	if (r.peak_overshoot > 20) {
+		fail("servo28 free move overshot %d (today: 7)",
+		     r.peak_overshoot);
+	}
+}
+
+/* A leg whose encoder never moves while its readings jitter inside the
+ * noise band must end at the progress watermark: OK when the error is
+ * within settle_counts, STALL when it is not.  Today both run to TIMEOUT
+ * 3000 -- jitter crossings keep t_last_move alive, so stall_ms never
+ * expires.  The start reading itself jitters +-9, so the error swings
+ * 25..43: the OK variant uses settle_counts 100 so every trigger instant
+ * lands OK, the STALL twin uses 5 so none does. */
+static void check_servo28_jitter_settles(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+
+	sim_reset();
+	sim_encoder_stuck = 1;
+	sim_noise         = 9;
+	cfg.settle_counts = 100;
+	servo28_move_rel(-35, &cfg, &r);
+	if (r.outcome != SERVO_OK) {
+		fail("servo28 jitter settles: %s at %u ms -- the watermark "
+		     "did not land it", NAME[r.outcome], r.ms);
+	}
+	if (r.ms < 595 || r.ms > 640) {
+		fail("servo28 jitter settles: ended at %u ms (want ~600)",
+		     r.ms);
+	}
+
+	sim_reset();
+	sim_encoder_stuck = 1;
+	sim_noise         = 9;
+	cfg.settle_counts = 5;
+	servo28_move_rel(-35, &cfg, &r);
+	if (r.outcome != SERVO_STALL || r.ms < 595 || r.ms > 640) {
+		fail("servo28 jitter stall twin: %s at %u ms",
+		     NAME[r.outcome], r.ms);
+	}
+}
+
+/* The stiff start: a 1100 breakaway band over the whole 55-count move.
+ * Today's stalled duty tops out at 45 + 36 + 134 + boost_max 800 = 1015
+ * -- 85 counts short -- so the move can only STALL at 300 ms (err 55 >
+ * settle_counts 40, so the stall is honestly reported).  The held kick
+ * starts the leg at ~454 and the 64/step boost crosses the band in
+ * double-digit ms. */
+static void check_servo28_stiff_start(void)
+{
+	struct servo_cfg cfg = p28();
+	struct servo_result r;
+
+	sim_reset();
+	sim_stick_lo    = 0;
+	sim_stick_hi    = 400;
+	sim_stick_extra = 890;         /* 210 + 890 = 1100 */
+	servo28_move_rel(55, &cfg, &r);
+
+	if (r.outcome != SERVO_OK) {
+		fail("servo28 stiff start: %s -- the kick did not carry it",
+		     NAME[r.outcome]);
+	}
+	/* At the candidate constants the pre-fix code also arrives -- on the
+	 * boost alone, ~165 ms later (743 vs 578 on this move).  The held
+	 * kick is exactly that difference, so pin the time, not just the
+	 * outcome. */
+	if (r.ms > 700) {
+		fail("servo28 stiff start took %u ms (fix: 578, pre-fix: 743)",
+		     r.ms);
+	}
+}
+
+/* Born stuck against an end stop: the kick has nothing to release on, so
+ * it holds at the clamp for the whole stall window -- give up by ~300 ms
+ * and never register past the stop. */
+static void check_servo28_end_stop(void)
+{
+	struct servo_cfg cfg = p28();
+	struct servo_result r;
+
+	sim_reset();
+	sim_stop_hi = 0;
+	servo28_move_rel(200, &cfg, &r);
+
+	if (r.outcome != SERVO_STALL) {
+		fail("servo28 end stop: %s, expected STALL", NAME[r.outcome]);
+	}
+	if (r.end > 5) {
+		fail("servo28 end stop: ended at %d, past the stop at 0",
+		     r.end);
+	}
+	if (r.ms > 380) {
+		fail("servo28 end stop: pushed %u ms", r.ms);
+	}
+}
+
+/* THE A7C2 SHAPE: stalled inside a stiff band, the body re-aims every
+ * frame.  Each re-aim that arrives while measured-stalled re-arms the
+ * kick; the old code had only the 12/step boost, which never crossed the
+ * band -- STALL, on a leg the body then keeps alive with retargets. */
+static int rt28_calls;
+
+static uint8_t rt28_hook(int32_t *target)
+{
+	rt28_calls++;
+	if (rt28_calls > 6) {
+		return 0;              /* stop re-aiming; let the leg resolve */
+	}
+	*target = (rt28_calls & 1) ? 70 : 55;
+	return 1;
+}
+
+static void check_servo28_retarget_restart(void)
+{
+	struct servo_cfg cfg = p28();
+	struct servo_result r;
+
+	cfg.retarget = rt28_hook;
+	cfg.total_ms = 1200;
+	rt28_calls = 0;
+
+	sim_reset();
+	sim_stick_lo    = 0;
+	sim_stick_hi    = 400;
+	sim_stick_extra = 890;         /* 1100 from rest, anywhere in the band */
+	servo28_move_rel(55, &cfg, &r);
+
+	if (r.outcome != SERVO_OK) {
+		fail("servo28 retarget restart: %s -- a stalled leg that was "
+		     "re-aimed stayed stalled", NAME[r.outcome]);
+	}
+	/* The outcome is the discriminator (the old code STALLs this scenario
+	 * at 300 ms); the ms bound only guards against a dithered crawl that
+	 * technically arrives. */
+	if (r.ms > 700) {
+		fail("servo28 retarget restart took %u ms", r.ms);
+	}
+}
+
+/* --- THE CHURN BUDGET: a leg the body keeps re-aiming must end ~700 ms
+ * after its LAST re-aim, not 3000 ms after the first.  The mechanism is
+ * slowed ~40x so it cannot simply arrive and end the question --
+ * sim_counts_per_ms_per_duty, which sim_reset does NOT restore, so every
+ * test saves and restores it by hand.  One hook: +40 (a formal retarget)
+ * every 50 ms until its call limit, then quiet. */
+static int      churn_calls, churn_limit;
+static uint32_t churn_last_ms, churn_next;
+static double   crawl_slow(void)
+{
+	double v = sim_counts_per_ms_per_duty;
+	sim_counts_per_ms_per_duty = v / 40.0;
+	return v;
+}
+static uint8_t churn_hook(int32_t *target)
+{
+	if (churn_calls >= churn_limit || host_millis < churn_next) {
+		return 0;
+	}
+	churn_next    = host_millis + 50;
+	churn_last_ms = host_millis;
+	churn_calls++;
+	*target += 40;
+	return 1;
+}
+static void check_servo28_churn_deadline(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	churn_calls = 0; churn_limit = 3; churn_last_ms = 0; churn_next = 0;
+	cfg.retarget = churn_hook;
+	servo28_move_rel(2000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.retargets < 3 || r.outcome != SERVO_TIMEOUT) {
+		fail("servo28 churn deadline: %s after %u retargets",
+		     NAME[r.outcome], r.retargets);
+	}
+	if (r.ms > churn_last_ms + cfg.churn_timeout_ms + 50) {
+		fail("servo28 churn deadline: %u ms, budget not armed "
+		     "(last retarget %u ms)", r.ms, churn_last_ms);
+	}
+}
+/* Two re-aims must NOT arm it.  Twin runs over the same crawl; the
+ * outcome split is the discriminator (the crawl keeps Guard 1's
+ * watermark refreshed, so neither twin dies at 600 ms). */
+static void check_servo28_churn_needs_three(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r2, r3;
+	double v = crawl_slow();
+
+	sim_reset();
+	churn_calls = 0; churn_limit = 2; churn_last_ms = 0; churn_next = 0;
+	cfg.retarget = churn_hook;
+	servo28_move_rel(2000, &cfg, &r2);
+
+	sim_reset();
+	churn_calls = 0; churn_limit = 3; churn_last_ms = 0; churn_next = 0;
+	cfg.retarget = churn_hook;
+	servo28_move_rel(2000, &cfg, &r3);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r2.outcome != SERVO_OK || r2.ms < 1500) {
+		fail("servo28 churn needs-three: 2-retarget twin %s at %u ms",
+		     NAME[r2.outcome], r2.ms);
+	}
+	if (r3.outcome != SERVO_TIMEOUT
+	    || r3.ms > churn_last_ms + cfg.churn_timeout_ms + 50) {
+		fail("servo28 churn needs-three: 3-retarget twin %s at %u ms "
+		     "(last retarget %u ms)", NAME[r3.outcome], r3.ms,
+		     churn_last_ms);
+	}
+}
+
+/* --- ABSORBED-DRIFT PROMOTION: the body nudging the target +-11 (under
+ * retarget_min 12) drags it without ever counting as a retarget.  Past
+ * retarget_promote (48, SIGNED net displacement vs the last reference)
+ * the leg's baselines re-ground; t_leg and n_retarget deliberately do
+ * not.  The crawl stays slow so 20 nudges fit inside one leg. */
+static int      absorb_calls, absorb_limit, absorb_sign, absorb_flip;
+static uint32_t absorb_last_ms, absorb_next;
+static uint8_t absorb_hook(int32_t *target)
+{
+	if (absorb_calls >= absorb_limit
+	    || host_millis < absorb_next) {
+		return 0;
+	}
+	absorb_next    = host_millis + 50;
+	absorb_last_ms = host_millis;
+	absorb_calls++;
+	*target += absorb_sign * 11;   /* +11 always, unless flipping */
+	if (absorb_flip) {
+		absorb_sign = -absorb_sign;
+	}
+	return 1;
+}
+static void check_servo28_absorb_promotes(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;   /* 20 nudges need ~1 s */
+	cfg.retarget_min = 12;      /* p28 defaults it to 0: all formal */
+	cfg.retarget     = absorb_hook;
+	absorb_calls = 0; absorb_limit = 20; absorb_sign = 1; absorb_flip = 0;
+	absorb_last_ms = 0; absorb_next = 0;
+	servo28_move_rel(2000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.n_promote != 4 || r.absorbed != 20) {
+		fail("servo28 absorb promote: promote %u absorbed %u "
+		     "(want 4 / 20)", r.n_promote, r.absorbed);
+	}
+	if (r.retargets != 0) {
+		fail("servo28 absorb promote: retargets %u -- promotion is "
+		     "not a body retarget", r.retargets);
+	}
+}
+/* +-11 ping-pong while the target stays far ahead of the mechanism: BOTH
+ * nudges absorb, the signed net stays put, nothing promotes.  The
+ * unsigned accumulator this replaces promotes here at nudge 5. */
+static void check_servo28_pingpong_no_promote(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget_min = 12;
+	cfg.retarget     = absorb_hook;
+	absorb_calls = 0; absorb_limit = 30; absorb_sign = 1; absorb_flip = 1;
+	absorb_last_ms = 0; absorb_next = 0;
+	servo28_move_rel(2000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.n_promote != 0) {
+		fail("servo28 pingpong no-promote: promoted %u times on "
+		     "zero net drift", r.n_promote);
+	}
+	if (r.absorbed != 30) {
+		fail("servo28 pingpong no-promote: absorbed %u (want 30)",
+		     r.absorbed);
+	}
+}
+/* Promotion must not extend the deadline: a promote-disabled twin over
+ * the SAME hook and mechanism.  The sim is deterministic, so the legs
+ * must match exactly -- the old control-run comparison measured the
+ * hook's cost, not promotion's. */
+static void check_servo28_promote_deadline_neutral(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result ra, rb;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget_min = 12;
+	cfg.retarget     = absorb_hook;
+	absorb_calls = 0; absorb_limit = 20; absorb_sign = 1; absorb_flip = 0;
+	absorb_last_ms = 0; absorb_next = 0;
+	servo28_move_rel(2000, &cfg, &ra);
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget_min       = 12;
+	cfg.retarget           = absorb_hook;
+	cfg.retarget_promote   = 2147483647;   /* never promotes */
+	absorb_calls = 0; absorb_sign = 1; absorb_flip = 0;
+	absorb_last_ms = 0; absorb_next = 0;
+	servo28_move_rel(2000, &cfg, &rb);
+	sim_counts_per_ms_per_duty = v;
+
+	if (ra.outcome != rb.outcome
+	    || (ra.ms > rb.ms + 5) || (rb.ms > ra.ms + 5)) {
+		fail("servo28 promote deadline-neutral: %u/%s vs %u/%s -- "
+		     "promotion moved the leg", ra.ms, NAME[ra.outcome],
+		     rb.ms, NAME[rb.outcome]);
+	}
+}
+
+/* THE PROMOTION MUST NOT EXTEND THE DEADLINE, under an armed churn
+ * budget.  The deadline-neutral twin above ends by arrival, where a
+ * t_leg reset is invisible -- Fable's probe (insert `t_leg = now;` in
+ * the promotion block) survived it.  Here: three formal re-aims arm the
+ * budget, then +11 nudges promote inside the budget's window, and the
+ * crawl is too slow to arrive.  The leg must die at the budget: last
+ * formal retarget + 700 ms, promotion or not. */
+static int      mix_calls;
+static uint32_t mix_last_ms, mix_next, mix_abs_next;
+static uint8_t mix_hook(int32_t *target)
+{
+	if (mix_calls < 3) {
+		if (host_millis < mix_next) {
+			return 0;
+		}
+		mix_next    = host_millis + 50;
+		mix_last_ms = host_millis;
+		mix_calls++;
+		*target += 40;             /* formal: over retarget_min */
+		return 1;
+	}
+	if (host_millis < mix_abs_next) {
+		return 0;
+	}
+	mix_abs_next = host_millis + 100;
+	*target += 11;                 /* absorbed: under retarget_min */
+	return 1;
+}
+static void check_servo28_promote_churn_bound(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 80.0;   /* too slow to arrive */
+	cfg.retarget_min = 12;
+	cfg.retarget     = mix_hook;
+	mix_calls = 0; mix_last_ms = 0; mix_next = 0; mix_abs_next = 0;
+	servo28_move_rel(4000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.outcome != SERVO_TIMEOUT || r.n_promote < 1) {
+		fail("servo28 promote churn bound: %s with %u promotions",
+		     NAME[r.outcome], r.n_promote);
+	}
+	if (r.ms > mix_last_ms + cfg.churn_timeout_ms + 50) {
+		fail("servo28 promote churn bound: %u ms, budget not armed "
+		     "(last formal retarget %u ms) -- promotion re-armed "
+		     "the deadline", r.ms, mix_last_ms);
+	}
+}
+
+/* --- THE BIG-COMMAND LOCKOUT: a leg commanded a large sweep ignores the
+ * body's interim re-aims until the window closes -- they judge
+ * mid-transition frames (the A7C2 2.12.3 field leg: -1843 sweep, 75
+ * re-aims at the body's per-frame cadence, 2 s of grind), and the body
+ * re-sends its settled wish 20-90 ms after the leg anyway.  10 re-aims
+ * of +30 every 30 ms all land inside the 350 ms window: the target must
+ * still be the commanded one. */
+static int      lk_calls, lk_limit;
+static uint32_t lk_next;
+static uint8_t lk_hook(int32_t *target)
+{
+	if (lk_calls >= lk_limit || host_millis < lk_next) {
+		return 0;
+	}
+	lk_next = host_millis + 30;
+	lk_calls++;
+	*target += 30;
+	return 1;
+}
+static void check_servo28_bigcmd_lockout(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;   /* leg outlives the window */
+	cfg.retarget         = lk_hook;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+	lk_calls = 0; lk_limit = 10; lk_next = 0;
+	servo28_move_rel(800, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (lk_calls != 10) {
+		fail("servo28 bigcmd lockout: hook fired %d times (want 10)",
+		     lk_calls);
+	}
+	if (r.target != (int32_t)(r.start + 800)) {
+		fail("servo28 bigcmd lockout: target moved to %d -- the "
+		     "lockout did not hold", r.target);
+	}
+	if (r.retargets != 0) {
+		fail("servo28 bigcmd lockout: %u retargets inside the window",
+		     r.retargets);
+	}
+	if (r.absorbed != 10) {
+		fail("servo28 bigcmd lockout: absorbed %u (want 10 -- every "
+		     "dropped re-aim must be counted)", r.absorbed);
+	}
+	if (r.outcome != SERVO_OK) {
+		fail("servo28 bigcmd lockout: %s", NAME[r.outcome]);
+	}
+}
+/* THE BOUNDARY: a command of exactly bigcmd_threshold arms the lockout
+ * (>=, not >).  Same shape as the lockout test at half the travel. */
+static void check_servo28_bigcmd_boundary(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget         = lk_hook;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+	lk_calls = 0; lk_limit = 10; lk_next = 0;
+	servo28_move_rel(400, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.target != (int32_t)(r.start + 400) || r.retargets != 0) {
+		fail("servo28 bigcmd boundary: target %d retargets %u -- "
+		     "delta == threshold did not arm", r.target, r.retargets);
+	}
+}
+/* After the window closes, re-aims are obeyed again -- the lockout only
+ * delays.  An unlimited re-aim stream must eventually be followed. */
+static void check_servo28_lockout_expires(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 80.0;   /* too slow to ever arrive */
+	cfg.retarget_min    = 12;
+	cfg.retarget        = lk_hook;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+	cfg.total_ms        = 5000;
+	lk_calls = 0; lk_limit = 9999; lk_next = 0; /* effectively unlimited */
+	servo28_move_rel(4000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.retargets < 1) {
+		fail("servo28 lockout expires: %u retargets -- the lockout "
+		     "never lifted", r.retargets);
+	}
+}
+/* A small command arms nothing: re-aims apply exactly as before. */
+static void check_servo28_smallcmd_no_lockout(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 80.0;
+	cfg.retarget_min    = 12;
+	cfg.retarget        = lk_hook;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+	lk_calls = 0; lk_limit = 9999; lk_next = 0;
+	servo28_move_rel(100, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.retargets < 5) {
+		fail("servo28 smallcmd no-lockout: only %u retargets on a "
+		     "small command", r.retargets);
+	}
+}
+
 int main(void)
 {
+	check_servo28_free_move();
+	check_servo28_jitter_settles();
+	check_servo28_stiff_start();
+	check_servo28_end_stop();
+	check_servo28_retarget_restart();
+	check_servo28_churn_deadline();
+	check_servo28_churn_needs_three();
+	check_servo28_absorb_promotes();
+	check_servo28_pingpong_no_promote();
+	check_servo28_promote_deadline_neutral();
+	check_servo28_promote_churn_bound();
+	check_servo28_bigcmd_lockout();
+	check_servo28_bigcmd_boundary();
+	check_servo28_lockout_expires();
+	check_servo28_smallcmd_no_lockout();
 	check_abort_stops_the_move();
 	check_retarget_small_same_way();
 	check_abort_silent_is_a_normal_move();

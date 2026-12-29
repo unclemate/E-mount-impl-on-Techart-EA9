@@ -214,7 +214,7 @@ hosttest:
 	@$(HOSTTEST)/test_emount
 	$(HOSTCC) -std=gnu99 -Wall -Wextra -O1 -Itools/hosttest -Isrc \
 	  tools/hosttest/test_servo.c tools/hosttest/sim_motor.c \
-	  src/servo.c -o $(HOSTTEST)/test_servo
+	  src/servo.c src/servo28.c -o $(HOSTTEST)/test_servo
 	@$(HOSTTEST)/test_servo
 	$(HOSTCC) -std=gnu99 -Wall -Wextra -O1 -Itools/hosttest -Isrc \
 	  tools/hosttest/test_nobody.c tools/hosttest/shim.c \

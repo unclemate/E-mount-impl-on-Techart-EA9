@@ -22,7 +22,7 @@
  * carry its counters (bytes skipped, frames rejected, request queue) instead
  * of window sizes and truncations, which no longer exist; FAIL w[13] high half
  * is the bytes received by the end of the first window, not inside it. */
-#define EM_DIAG_FORMAT  6u
+#define EM_DIAG_FORMAT  8u
 
 #define TAG_IDLOG       0x49444C47u
 #define TAG_NORM        0x4E4F524Du

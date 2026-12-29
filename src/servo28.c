@@ -116,9 +116,25 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	int32_t  pos_ctl = start;
 	int32_t  v_meas  = 0;
 	int32_t  v_prev  = 0;      /* last step's commanded speed */
+	uint8_t  moved_ever = 0;   /* the leg has reached measured motion once */
 	int32_t  duty    = 0;
 	int32_t  boost   = 0;      /* the climbing floor; see servo.h */
 	uint8_t  n_still = 0;      /* consecutive steps meeting the arrival test */
+	/* The progress watermark: the closest folded error ever reached, and
+	 * when it last improved by more than the noise band.  Noise-band
+	 * jitter cannot refresh it -- only real approach can. */
+	int32_t  best_err;
+	uint32_t t_progress;
+	/* The absorbed-drift reference: the target as of the last formal
+	 * retarget (or leg start).  Nudges under retarget_min move the
+	 * target away from it; net drift past retarget_promote re-grounds
+	 * the baselines. */
+	int32_t  drift_ref;
+	uint8_t  n_promote;
+	uint16_t n_absorbed;
+	/* The big-command lockout horizon: formal re-aims before this
+	 * moment are dropped -- see cfg->bigcmd_threshold. */
+	uint32_t lockout_until;
 
 	/* The reversal brake window.  Only a genuine slam goes through it now;
 	 * see cfg->reverse_brake_above. */
@@ -148,6 +164,18 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	out->trace_ms       = SERVO_TRACE_MS;
 
 	aim = target + (int32_t)leg_sign * cfg->aim_ahead;
+	best_err   = (leg_sign > 0) ? target - start : start - target;
+	t_progress = t0;
+	drift_ref  = target;
+	n_promote  = 0;
+	n_absorbed = 0;
+	/* A big commanded sweep arms the lockout: the body reframed, and
+	 * its interim re-aims judge mid-transition frames -- the servo
+	 * commits to the sweep and lets the body's opinion settle. */
+	lockout_until = (cfg->bigcmd_threshold
+	                 && ((delta >= 0 ? delta : -delta)
+	                     >= cfg->bigcmd_threshold))
+	                ? t0 + cfg->lockout_ms : 0;
 
 	if (!cfg->dry) {
 		motor_attach_pins();
@@ -194,6 +222,18 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			last        = pos;
 			t_last_move = now;
 		}
+		/* THE PROGRESS WATERMARK.  Folded error, positive short of
+		 * the target and negative past it; only real approach moves
+		 * it.  A braked reversal is not progress, so holding does
+		 * not refresh -- the brake bound keeps that window short. */
+		if (!holding) {
+			int32_t err_now = (leg_sign > 0) ? target - pos
+			                                 : pos - target;
+			if (err_now < best_err - cfg->noise) {
+				best_err   = err_now;
+				t_progress = now;
+			}
+		}
 
 		/* How far past the target it has been, in the direction it was
 		 * asked to travel.  Recorded every iteration because the whole
@@ -229,6 +269,48 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					out->target = target;
 					aim         = target
 					              + (int32_t)leg_sign * cfg->aim_ahead;
+					/* The silent drag, and its bound: a
+					 * SIGNED net past retarget_promote
+					 * is a genuine re-aim the body
+					 * never formally sent, so the
+					 * baselines re-ground -- leg_start,
+					 * watermark, drift reference -- but
+					 * t_leg and n_retarget do NOT: the
+					 * deadline watches the body, not
+					 * its own echo.  Signed, because
+					 * an unsigned sum promotes on
+					 * +-11 ping-pong with zero net
+					 * drift. */
+					if (n_absorbed < 65535u) {
+						n_absorbed += 1;
+					}
+					if (cfg->retarget_promote) {
+						int32_t net = nt - drift_ref;
+						if (net < 0) {
+							net = -net;
+						}
+						if (net >= cfg->retarget_promote) {
+							leg_start  = pos;
+							t_progress = now;
+							best_err   = (leg_sign > 0)
+							             ? target - pos
+							             : pos - target;
+							drift_ref  = nt;
+							if (n_promote < 255u) {
+								n_promote++;
+							}
+						}
+					}
+				} else if (change > cfg->retarget_min
+				           && now < lockout_until) {
+					/* Mid-lockout: dropped.  Counted
+					 * with the silent nudges so the
+					 * trail shows the suppression;
+					 * the body re-sends its wish
+					 * after the window closes. */
+					if (n_absorbed < 65535u) {
+						n_absorbed += 1;
+					}
 				} else if (change > cfg->retarget_min) {
 					int16_t ns = (nt >= pos) ? 1 : -1;
 					/* Captured BEFORE leg_sign is updated.
@@ -257,6 +339,19 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					              + (int32_t)ns * cfg->aim_ahead;
 					t_leg       = now;
 					t_last_move = now;
+					best_err    = (ns > 0) ? target - pos
+					                       : pos - target;
+					t_progress  = now;
+					drift_ref   = nt;
+					/* A re-aim that arrives while the
+					 * mechanism is measured-stalled hands
+					 * the start kick back: at rest at a
+					 * stop it has not crossed is exactly
+					 * the state the kick exists for. */
+					if (pos - pos_ctl <= cfg->noise
+					    && pos_ctl - pos <= cfg->noise) {
+						moved_ever = 0;
+					}
 
 					/* The integral is NOT cleared here.
 					 * A body re-issuing targets every
@@ -384,7 +479,16 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			break;
 		}
 
-		if ((uint32_t)(now - t_leg) >= cfg->timeout_ms) {
+		/* The deadline, scaled by churn: every formal re-aim resets
+		 * t_leg, so a body re-aiming every ~32 ms would otherwise
+		 * keep one leg alive far past timeout_ms.  Once it has
+		 * re-aimed churn_retargets times, the leg owes completion
+		 * within churn_timeout_ms of its last re-aim -- the body
+		 * sends its next target 20-90 ms later anyway. */
+		if ((uint32_t)(now - t_leg) >=
+		    (n_retarget >= cfg->churn_retargets
+		         ? cfg->churn_timeout_ms
+		         : cfg->timeout_ms)) {
 			out->outcome = SERVO_TIMEOUT;
 			break;
 		}
@@ -412,6 +516,23 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			break;
 		}
 
+		/* NO PROGRESS for progress_ms -- the watermark's own verdict.
+		 * It cannot be fooled by noise-band jitter, only by real
+		 * approach, so reaching here means the mechanism has been
+		 * fighting something for the whole window: landed near
+		 * enough (settle_counts) or genuinely stuck.  0 disables. */
+		if (cfg->progress_ms
+		    && (uint32_t)(now - t_progress) >= cfg->progress_ms) {
+			int32_t err = target - pos;
+			if (err < 0) {
+				err = -err;
+			}
+			out->outcome = (cfg->settle_counts
+			                && err <= cfg->settle_counts)
+			               ? SERVO_OK : SERVO_STALL;
+			break;
+		}
+
 		/* --- THE CONTROL STEP, at a fixed rate -------------------- */
 		if (!holding && (uint32_t)(now - t_ctl) >= SERVO_STEP_MS) {
 			int32_t dt = (int32_t)(now - t_ctl);
@@ -424,6 +545,17 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			 * every velocity by up to a fifth. */
 			v_meas = (pos - pos_ctl) * 1000 / dt;
 
+			/* Measured motion: the control step's own displacement
+			 * clear of the noise band.  A velocity threshold reads
+			 * the same displacement, but its 4-counts-per-step form
+			 * sits at ~2.5 sigma of the differenced noise and fires
+			 * on standstill within a few steps. */
+			if (!moved_ever
+			    && (pos - pos_ctl > cfg->noise
+			        || pos_ctl - pos > cfg->noise)) {
+				moved_ever = 1;
+			}
+
 			v_target = clamp32(err * 1000 / (int32_t)cfg->stop_ms,
 			                   -cfg->v_cruise, cfg->v_cruise);
 			ev = v_target - v_meas;
@@ -434,7 +566,21 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			 * lags the profile by tau and arrives long, in
 			 * proportion to the distance. */
 			v_ff = v_target
-			       + (int32_t)cfg->tau_ms * (v_target - v_prev) / dt;
+			       + (int32_t)cfg->tau_ms
+			         * (!moved_ever ? v_target
+			                        : (v_target - v_prev))
+			       / dt;
+			/* THE KICK HOLDS ACROSS THE STALL.  While the mechanism
+			 * has never reached measured motion the acceleration
+			 * term keeps its step-1 value instead of vanishing after
+			 * one step -- the one-step kick collapsed onto the
+			 * breakaway band while the boost climbed 2.4 duty/ms
+			 * (A7C2 trail 2026-12-26: legs motionless 72 ms at duty
+			 * 409..1280).  It is a HOLD, not an add: step 1 stays
+			 * exactly what today ships (an add doubled the first-step
+			 * duty -- sim: free 44-count move 51 -> 96 ms, overshoot
+			 * x3), and measured motion hands the drive straight back
+			 * to this law. */
 			v_prev = v_target;
 
 			/* The climbing floor.  "Keeping up" is half the
@@ -544,5 +690,8 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 		cfg->pump(out->end);
 	}
 	out->duty_first = duty_first;
+	out->best_err   = best_err;
+	out->n_promote  = n_promote;
+	out->absorbed   = n_absorbed;
 	out->ms         = (uint16_t)(millis() - t0);
 }

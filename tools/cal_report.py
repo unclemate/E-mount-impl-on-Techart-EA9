@@ -16,7 +16,7 @@ import sys
 PAGE = 64                     # 16 words -- the trail page stride
 SLOT = 0x800                  # 32 pages per slot
 MAGIC = 0x544F5250            # "PROT", src/trail.h EM_DIAG_MAGIC
-FORMAT = 6                    # EM_DIAG_FORMAT
+FORMAT = 7                    # EM_DIAG_FORMAT (6: the pre-format-7 trail)
 CAL_TAG = 0x004C4143          # "CAL\0"
 STATUS = {0: "scored", 1: "INVALID", 2: "retries exhausted",
           3: "JOURNAL FULL -- the winner was NOT saved"}
@@ -29,7 +29,10 @@ def windows(blob):
         rows = blob[s * SLOT:(s + 1) * SLOT]
         for p in range(len(rows) // PAGE):
             w = struct.unpack_from("<16I", rows, p * PAGE)
-            if w[0] == MAGIC and w[1] == FORMAT and w[2] == CAL_TAG:
+            # Format 7 introduced the CAL page and format 8 left its layout
+            # alone; an == match here dropped every page of a whole trail
+            # generation once already (format 2).
+            if w[0] == MAGIC and w[1] >= FORMAT and w[2] == CAL_TAG:
                 yield s, {
                     "focal": w[3] & 0xFFFF,
                     "candidate": w[3] >> 16,
@@ -57,8 +60,12 @@ def report(blob):
 
 def selftest():
     dump = bytearray(b"\xff" * SLOT)         # one erased slot
+    # The CURRENT firmware format (trail.h EM_DIAG_FORMAT): the report must
+    # keep reading the calibration windows as the trail bumps -- format 2
+    # silently dropped every page once, and an == match would do it again.
+    current = 8
     struct.pack_into("<16I", dump, 26 * PAGE,  # page 26, where lens_cal writes it
-                     MAGIC, FORMAT, CAL_TAG,
+                     MAGIC, current, CAL_TAG,
                      35 | (2 << 16),
                      190 | (10 << 16),
                      2 | (1 << 16),

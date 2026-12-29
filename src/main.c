@@ -133,6 +133,11 @@ static const uint8_t  M34_PAGE[] = { 5, 6, 7, 16 };
  * be rewritten between erases, so two writers sharing a page leave the bitwise
  * AND of both records, which is silent nonsense. */
 static const uint8_t  FOCUS_PAGE[] = { 20, 21, 22, 23, 29, 0, 1, 2, 4 };
+/* The retarget event ring, 6 events per page -- indexes left free by the
+ * other writers (verified against a real slot map).  Written at park,
+ * with FLST/FHIS/NORM: abrupt power-off loses them, like FLST. */
+static const uint8_t  RETG_PAGE[]  = { 3, 6, 7, 16, 26, 30 };
+#define RETG_PAGES (sizeof(RETG_PAGE) / sizeof(RETG_PAGE[0]))
 #define FOCUS_PAGES (sizeof(FOCUS_PAGE) / sizeof(FOCUS_PAGE[0]))
 
 /* The LAST few moves, written when the bus goes quiet.
@@ -1256,6 +1261,52 @@ static void shutdown_park(void)
 		trail_fhist(FHIST_PAGE);
 		focus_hist_page(FOCUS_LAST_PAGE);
 		norm_page();
+		/* THE RETARGET EVENT LOG: the ring's newest events, 2 words each --
+		 * A: (t_rel ms << 16) | target, B: (delta s16 << 16) | kind.
+		 * t_rel restarts per page.  Kinds: 0 formal, 1 lockout-drop,
+		 * 2 promotion (servo.h). */
+		{
+			uint8_t  n    = servo28_retg_count();
+			uint8_t  base = (uint8_t)(n > 36u ? n - 36u : 0u);
+			uint8_t  left = (uint8_t)(n - base);
+			uint8_t  pg, k;
+
+			for (pg = 0; pg < RETG_PAGES && left > 0; pg++) {
+				uint32_t w2[16];
+				uint32_t t0 = 0;
+				uint8_t  inpage = 0;
+
+				for (i = 0; i < 16; i++) {
+					w2[i] = 0;
+				}
+				w2[0] = EM_DIAG_MAGIC;
+				w2[1] = EM_DIAG_FORMAT;
+				w2[2] = TAG_RETG;
+				w2[3] = millis();
+				for (k = 0; k < 6 && left > 0; k++, left--) {
+					uint32_t t;
+					uint16_t tg;
+					int16_t  dv;
+					uint8_t  kd;
+					uint16_t trel;
+
+					servo28_retg((uint8_t)(base + pg * 6 + k),
+					             &t, &tg, &dv, &kd);
+					trel = k ? (uint16_t)(t - t0) : 0u;
+					if (!k) {
+						t0 = t;
+					}
+					w2[4 + k * 2] = ((uint32_t)trel << 16) | tg;
+					w2[5 + k * 2] =
+					    ((uint32_t)(uint16_t)dv << 16)
+					    | ((uint32_t)kd << 8);
+					inpage++;
+				}
+				if (inpage) {
+					diag_page(RETG_PAGE[pg], w2, 16);
+				}
+			}
+		}
 	}
 	g_park_n++;
 	g_parking = 0;

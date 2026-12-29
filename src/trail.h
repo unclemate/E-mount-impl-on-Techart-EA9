@@ -37,6 +37,7 @@
  * build decoded as a focus move, complete with an invented 0x1B target.  A
  * discriminator has to be a value the other writer cannot produce. */
 #define TAG_FOCS        0x464F4353u
+#define TAG_RETG        0x52455447u   /* "RETG" -- the retarget event log */
 #define TAG_FLST 0x464C5354u   /* the last few focus moves */
 #define TAG_FHIS        0x46484953u    /* focus history: targets + mode bytes */
 #define TAG_FAIL        0x4C494146u   /* "FAIL": the handshake did not complete */

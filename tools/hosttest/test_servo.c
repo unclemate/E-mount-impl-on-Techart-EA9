@@ -1709,6 +1709,103 @@ static void check_servo28_promote_churn_bound(void)
 	}
 }
 
+/* --- THE BIG-COMMAND LOCKOUT: a leg commanded a large sweep ignores the
+ * body's interim re-aims until the window closes -- they judge
+ * mid-transition frames (the A7C2 2.12.3 field leg: -1843 sweep, 75
+ * re-aims at the body's per-frame cadence, 2 s of grind), and the body
+ * re-sends its settled wish 20-90 ms after the leg anyway.  10 re-aims
+ * of +30 every 30 ms all land inside the 350 ms window: the target must
+ * still be the commanded one. */
+static int      lk_calls, lk_limit;
+static uint32_t lk_next;
+static uint8_t lk_hook(int32_t *target)
+{
+	if (lk_calls >= lk_limit || host_millis < lk_next) {
+		return 0;
+	}
+	lk_next = host_millis + 30;
+	lk_calls++;
+	*target += 30;
+	return 1;
+}
+static void check_servo28_bigcmd_lockout(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;   /* leg outlives the window */
+	cfg.retarget         = lk_hook;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+	lk_calls = 0; lk_limit = 10; lk_next = 0;
+	servo28_move_rel(800, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (lk_calls != 10) {
+		fail("servo28 bigcmd lockout: hook fired %d times (want 10)",
+		     lk_calls);
+	}
+	if (r.target != (int32_t)(r.start + 800)) {
+		fail("servo28 bigcmd lockout: target moved to %d -- the "
+		     "lockout did not hold", r.target);
+	}
+	if (r.retargets != 0) {
+		fail("servo28 bigcmd lockout: %u retargets inside the window",
+		     r.retargets);
+	}
+	if (r.outcome != SERVO_OK) {
+		fail("servo28 bigcmd lockout: %s", NAME[r.outcome]);
+	}
+}
+/* After the window closes, re-aims are obeyed again -- the lockout only
+ * delays.  An unlimited re-aim stream must eventually be followed. */
+static void check_servo28_lockout_expires(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 80.0;   /* too slow to ever arrive */
+	cfg.retarget_min    = 12;
+	cfg.retarget        = lk_hook;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+	cfg.total_ms        = 5000;
+	lk_calls = 0; lk_limit = 9999; lk_next = 0; /* effectively unlimited */
+	servo28_move_rel(4000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.retargets < 1) {
+		fail("servo28 lockout expires: %u retargets -- the lockout "
+		     "never lifted", r.retargets);
+	}
+}
+/* A small command arms nothing: re-aims apply exactly as before. */
+static void check_servo28_smallcmd_no_lockout(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 80.0;
+	cfg.retarget_min    = 12;
+	cfg.retarget        = lk_hook;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+	lk_calls = 0; lk_limit = 9999; lk_next = 0;
+	servo28_move_rel(100, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.retargets < 5) {
+		fail("servo28 smallcmd no-lockout: only %u retargets on a "
+		     "small command", r.retargets);
+	}
+}
+
 int main(void)
 {
 	check_servo28_free_move();
@@ -1722,6 +1819,9 @@ int main(void)
 	check_servo28_pingpong_no_promote();
 	check_servo28_promote_deadline_neutral();
 	check_servo28_promote_churn_bound();
+	check_servo28_bigcmd_lockout();
+	check_servo28_lockout_expires();
+	check_servo28_smallcmd_no_lockout();
 	check_abort_stops_the_move();
 	check_retarget_small_same_way();
 	check_abort_silent_is_a_normal_move();

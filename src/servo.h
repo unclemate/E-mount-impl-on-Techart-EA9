@@ -434,6 +434,16 @@ struct servo_cfg {
 	 * The deadline deliberately does NOT re-arm: the churn budget
 	 * watches the body's formal re-aims only.  0 disables. */
 	int32_t  retarget_promote;
+	/* THE BIG-COMMAND LOCKOUT.  A leg commanded at least this many
+	 * counts is the body reframing; while it sweeps, the body's interim
+	 * re-aims are its AF loop judging mid-transition frames -- noise
+	 * (field: a -1843 sweep drew 75 re-aims at the per-frame cadence
+	 * and 2 s of grind).  Formal re-aims are dropped for lockout_ms
+	 * after leg start; the body re-sends its settled wish 20-90 ms
+	 * after the leg ends, so nothing is lost, only deferred.  Threshold
+	 * 0 disables. */
+	int32_t  bigcmd_threshold;
+	uint16_t lockout_ms;
 
 	/* A REVERSAL AT SPEED goes through the brake first, so the gears are
 	 * never driven against a mechanism still running the other way.  It

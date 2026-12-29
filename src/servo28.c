@@ -132,6 +132,9 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	int32_t  drift_ref;
 	uint8_t  n_promote;
 	uint16_t n_absorbed;
+	/* The big-command lockout horizon: formal re-aims before this
+	 * moment are dropped -- see cfg->bigcmd_threshold. */
+	uint32_t lockout_until;
 
 	/* The reversal brake window.  Only a genuine slam goes through it now;
 	 * see cfg->reverse_brake_above. */
@@ -166,6 +169,13 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	drift_ref  = target;
 	n_promote  = 0;
 	n_absorbed = 0;
+	/* A big commanded sweep arms the lockout: the body reframed, and
+	 * its interim re-aims judge mid-transition frames -- the servo
+	 * commits to the sweep and lets the body's opinion settle. */
+	lockout_until = (cfg->bigcmd_threshold
+	                 && ((delta >= 0 ? delta : -delta)
+	                     >= cfg->bigcmd_threshold))
+	                ? t0 + cfg->lockout_ms : 0;
 
 	if (!cfg->dry) {
 		motor_attach_pins();
@@ -290,6 +300,16 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 								n_promote++;
 							}
 						}
+					}
+				} else if (change > cfg->retarget_min
+				           && now < lockout_until) {
+					/* Mid-lockout: dropped.  Counted
+					 * with the silent nudges so the
+					 * trail shows the suppression;
+					 * the body re-sends its wish
+					 * after the window closes. */
+					if (n_absorbed < 65535u) {
+						n_absorbed += 1;
 					}
 				} else if (change > cfg->retarget_min) {
 					int16_t ns = (nt >= pos) ? 1 : -1;

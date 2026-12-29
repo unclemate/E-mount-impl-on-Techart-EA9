@@ -1755,8 +1755,34 @@ static void check_servo28_bigcmd_lockout(void)
 		fail("servo28 bigcmd lockout: %u retargets inside the window",
 		     r.retargets);
 	}
+	if (r.absorbed != 10) {
+		fail("servo28 bigcmd lockout: absorbed %u (want 10 -- every "
+		     "dropped re-aim must be counted)", r.absorbed);
+	}
 	if (r.outcome != SERVO_OK) {
 		fail("servo28 bigcmd lockout: %s", NAME[r.outcome]);
+	}
+}
+/* THE BOUNDARY: a command of exactly bigcmd_threshold arms the lockout
+ * (>=, not >).  Same shape as the lockout test at half the travel. */
+static void check_servo28_bigcmd_boundary(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget         = lk_hook;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+	lk_calls = 0; lk_limit = 10; lk_next = 0;
+	servo28_move_rel(400, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.target != (int32_t)(r.start + 400) || r.retargets != 0) {
+		fail("servo28 bigcmd boundary: target %d retargets %u -- "
+		     "delta == threshold did not arm", r.target, r.retargets);
 	}
 }
 /* After the window closes, re-aims are obeyed again -- the lockout only
@@ -1820,6 +1846,7 @@ int main(void)
 	check_servo28_promote_deadline_neutral();
 	check_servo28_promote_churn_bound();
 	check_servo28_bigcmd_lockout();
+	check_servo28_bigcmd_boundary();
 	check_servo28_lockout_expires();
 	check_servo28_smallcmd_no_lockout();
 	check_abort_stops_the_move();

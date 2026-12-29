@@ -64,6 +64,56 @@ static uint8_t  s_exit_valid;
  * 5 ms it is 125. */
 #define SERVO_STEP_MS  5
 
+/* THE RETARGET EVENT RING -- session-scoped, last 36 events, oldest
+ * first.  Micro-absorbs are not logged: at ~30 Hz they are the noise
+ * floor and would fill the ring before the storm it exists to record.
+ * Flushed to the RETG pages at park; lost on abrupt power-off, like
+ * FLST. */
+#define SERVO28_RETG_DEPTH 36
+static struct {
+	uint32_t t_ms;
+	uint16_t target;
+	int16_t  delta;
+	uint8_t  kind;
+} retg_ring[SERVO28_RETG_DEPTH];
+static uint8_t retg_head;   /* next write slot */
+static uint8_t retg_count;  /* saturates at SERVO28_RETG_DEPTH */
+
+static void retg_log(uint32_t now, uint16_t target, int16_t delta,
+                     uint8_t kind)
+{
+
+	retg_ring[retg_head].t_ms   = now;
+	retg_ring[retg_head].target = target;
+	retg_ring[retg_head].delta  = delta;
+	retg_ring[retg_head].kind   = kind;
+	retg_head = (uint8_t)((retg_head + 1u) % SERVO28_RETG_DEPTH);
+	if (retg_count < SERVO28_RETG_DEPTH) {
+		retg_count++;
+	}
+}
+
+uint8_t servo28_retg_count(void)
+{
+	return retg_count;
+}
+
+uint8_t servo28_retg(uint8_t idx, uint32_t *t_ms, uint16_t *target,
+                     int16_t *delta, uint8_t *kind)
+{
+	uint8_t first = (retg_count < SERVO28_RETG_DEPTH) ? 0 : retg_head;
+
+	if (idx >= retg_count) {
+		return 0;
+	}
+	idx = (uint8_t)((first + idx) % SERVO28_RETG_DEPTH);
+	*t_ms   = retg_ring[idx].t_ms;
+	*target = retg_ring[idx].target;
+	*delta  = retg_ring[idx].delta;
+	*kind   = retg_ring[idx].kind;
+	return 1;
+}
+
 /* Clamp helper: keeps the arithmetic below readable. */
 static int32_t clamp32(int32_t v, int32_t lo, int32_t hi)
 {
@@ -299,6 +349,9 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 							if (n_promote < 255u) {
 								n_promote++;
 							}
+							retg_log(now, nt,
+							         (int16_t)net,
+							         EM_RETG_PROMOTE);
 						}
 					}
 				} else if (change > cfg->retarget_min
@@ -311,6 +364,8 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					if (n_absorbed < 65535u) {
 						n_absorbed += 1;
 					}
+					retg_log(now, nt, (int16_t)change,
+					         EM_RETG_LOCKOUT);
 				} else if (change > cfg->retarget_min) {
 					int16_t ns = (nt >= pos) ? 1 : -1;
 					/* Captured BEFORE leg_sign is updated.
@@ -343,6 +398,8 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					                       : pos - target;
 					t_progress  = now;
 					drift_ref   = nt;
+					retg_log(now, nt, (int16_t)change,
+					         EM_RETG_FORMAL);
 					/* A re-aim that arrives while the
 					 * mechanism is measured-stalled hands
 					 * the start kick back: at rest at a

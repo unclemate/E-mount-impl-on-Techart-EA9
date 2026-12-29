@@ -1832,6 +1832,111 @@ static void check_servo28_smallcmd_no_lockout(void)
 	}
 }
 
+/* --- THE RETARGET EVENT RING: the session logs every formal retarget,
+ * lockout drop and promotion with kind, target and delta, oldest first.
+ * The ring is session-scoped and never resets between legs, so every
+ * assertion reads the tail relative to the count before the leg. */
+static void check_servo28_retg_log(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	uint32_t t;
+	uint16_t tg;
+	int16_t  dv;
+	uint8_t  kd;
+	double   v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget_min     = 12;
+	cfg.retarget         = churn_hook;
+	cfg.bigcmd_threshold = 0;    /* keep the lockout out of this leg */
+	churn_calls = 0; churn_limit = 3; churn_last_ms = 0; churn_next = 0;
+	servo28_move_rel(2000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	/* The ring wraps once full (36 = DEPTH, saturated by earlier tests'
+	 * events too) -- read the TAIL: the newest 3 entries are this leg's
+	 * formal re-aims, oldest first. */
+	uint8_t count = servo28_retg_count();
+	for (uint8_t k = 0; k < 3; k++) {
+		if (!servo28_retg((uint8_t)(count - 3 + k), &t, &tg, &dv, &kd)
+		    || kd != EM_RETG_FORMAL || dv != 40) {
+			fail("servo28 retg log: tail %u kind %u delta %d",
+			     k, kd, dv);
+		}
+	}
+}
+static void check_servo28_retg_lockout_kinds(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double   v = crawl_slow();
+	uint32_t t;
+	uint16_t tg;
+	int16_t  dv;
+	uint8_t  kd;
+	uint8_t  lockouts = 0;
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget         = lk_hook;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+	lk_calls = 0; lk_limit = 10; lk_next = 0;
+	servo28_move_rel(800, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	/* Tail-read: the newest 10 entries are this leg's lockout drops. */
+	uint8_t count = servo28_retg_count();
+	for (uint8_t k = (uint8_t)(count - 10); k < count; k++) {
+		servo28_retg(k, &t, &tg, &dv, &kd);
+		if (kd != EM_RETG_LOCKOUT) {
+			fail("servo28 retg lockout kinds: entry %u kind %u",
+			     k, kd);
+		}
+		if (dv != 30) {
+			fail("servo28 retg lockout kinds: drop delta %d "
+			     "(want 30)", dv);
+		}
+	}
+}
+static void check_servo28_retg_promote_kinds(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double   v = crawl_slow();
+	uint32_t t;
+	uint16_t tg;
+	int16_t  dv;
+	uint8_t  kd;
+	uint8_t  promotes = 0;
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget_min = 12;
+	cfg.retarget     = absorb_hook;
+	absorb_calls = 0; absorb_limit = 20; absorb_sign = 1; absorb_flip = 0;
+	absorb_last_ms = 0; absorb_next = 0;
+	servo28_move_rel(2000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	/* Tail-read: the newest 4 entries are this leg's promotions. */
+	uint8_t count = servo28_retg_count();
+	for (uint8_t k = (uint8_t)(count - 4); k < count; k++) {
+		servo28_retg(k, &t, &tg, &dv, &kd);
+		if (kd != EM_RETG_PROMOTE) {
+			fail("servo28 retg promote kinds: entry %u kind %u",
+			     k, kd);
+		}
+		promotes++;
+	}
+	if (promotes != 4) {
+		fail("servo28 retg promote kinds: %u promotes (want 4)",
+		     promotes);
+	}
+}
+
 int main(void)
 {
 	check_servo28_free_move();
@@ -1849,6 +1954,9 @@ int main(void)
 	check_servo28_bigcmd_boundary();
 	check_servo28_lockout_expires();
 	check_servo28_smallcmd_no_lockout();
+	check_servo28_retg_log();
+	check_servo28_retg_lockout_kinds();
+	check_servo28_retg_promote_kinds();
 	check_abort_stops_the_move();
 	check_retarget_small_same_way();
 	check_abort_silent_is_a_normal_move();

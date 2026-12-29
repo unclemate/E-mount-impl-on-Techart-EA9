@@ -513,5 +513,16 @@ void servo_move_rel(int32_t delta_counts, const struct servo_cfg *cfg,
  * servo_move_rel (stair).  Same cfg struct and result/trace contract. */
 void servo28_move_rel(int32_t delta_counts, const struct servo_cfg *cfg,
                     struct servo_result *out);
+/* THE RETARGET EVENT RING -- session-scoped, last 36 events, oldest
+ * first.  Kinds: formal retarget, big-command-lockout drop, promotion.
+ * Micro-absorbs are not logged (they are the noise floor).  The host
+ * tests assert on the tail relative to the count before the leg, the
+ * way the park-time RETG page writer will. */
+#define EM_RETG_FORMAL  0u
+#define EM_RETG_LOCKOUT 1u
+#define EM_RETG_PROMOTE 2u
+uint8_t servo28_retg_count(void);
+uint8_t servo28_retg(uint8_t idx, uint32_t *t_ms, uint16_t *target,
+                     int16_t *delta, uint8_t *kind);
 
 #endif

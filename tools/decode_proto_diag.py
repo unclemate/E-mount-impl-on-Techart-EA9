@@ -38,6 +38,7 @@ NORM = 0x4E4F524D
 CHK  = 0x4348_4B21
 CAP  = 0x43415000
 MOTR = 0x4D4F5452
+RETG = 0x52455447   # "RETG" -- the retarget event log (format >= 8)
 FOCS = 0x464F4353
 FLST = 0x464C5354
 M08  = 0x3830304D
@@ -72,6 +73,7 @@ TAGS = {0x424F4F54: "BOOT  app is executing",
         0x4D4F5452: "MOTR  supply and encoder around one drive step",
         0x54524143: "TRAC  raw encoder across one drive pulse",
         0x44555459: "DUTY  per-step trace of one slow move: (v_meas<<16|duty) pairs, 16 ms apart",
+        0x52455447: "RETG  the retarget event log: 12 events, one word each -- t_rel[12b] | target[13b] | kind[3b]",
         0x30595244: "DRY0  build marker: motor drive ENABLED",
         0x31595244: "DRY1  build marker: motor drive SUPPRESSED (control)",
         0x54495551: "QUIT  the body stopped sending",
@@ -483,6 +485,22 @@ def decode_trail(blob, label):
                 print(f"         POS_A forecast error over {n} frame(s): "
                       f"{lo:+d}..{hi:+d} counts"
                       + ("" if n else "  (no motor-running frames scored)"))
+            continue
+        if w[2] == RETG and w[1] >= 8:
+            print(f"page {p:2d}  {tag}  (written at {w[3]} ms)")
+            kd_names = {0: "formal", 1: "lockout-drop", 2: "promote"}
+            prev = None
+            for k in range(12):
+                a = w[4 + k]
+                kd = (a >> 3) & 7
+                if kd == 7:
+                    break            # the writer's empty-slot sentinel
+                trel = (a >> 19) & 0xFFF
+                tgt = (a >> 6) & 0x1FFF
+                dv = f" ({tgt - prev:+d})" if prev is not None else ""
+                print(f"         t+{trel:d} ms target {tgt}{dv} "
+                      f"{kd_names.get(kd, f'?{kd}')}")
+                prev = tgt
             continue
         if w[2] == FOCS:
             delta = w[4] - (1 << 32) if w[4] >> 31 else w[4]

@@ -73,7 +73,7 @@ TAGS = {0x424F4F54: "BOOT  app is executing",
         0x4D4F5452: "MOTR  supply and encoder around one drive step",
         0x54524143: "TRAC  raw encoder across one drive pulse",
         0x44555459: "DUTY  per-step trace of one slow move: (v_meas<<16|duty) pairs, 16 ms apart",
-        0x52455447: "RETG  the retarget event log: (t_rel<<16|target) and (delta<<16|kind) pairs",
+        0x52455447: "RETG  the retarget event log: 12 events, one word each -- t_rel[12b] | target[13b] | kind[3b]",
         0x30595244: "DRY0  build marker: motor drive ENABLED",
         0x31595244: "DRY1  build marker: motor drive SUPPRESSED (control)",
         0x54495551: "QUIT  the body stopped sending",
@@ -489,16 +489,18 @@ def decode_trail(blob, label):
         if w[2] == RETG and w[1] >= 8:
             print(f"page {p:2d}  {tag}  (written at {w[3]} ms)")
             kd_names = {0: "formal", 1: "lockout-drop", 2: "promote"}
-            for k in range(6):
-                a, b = w[4 + k * 2], w[5 + k * 2]
-                if not a and not b:
+            prev = None
+            for k in range(12):
+                a = w[4 + k]
+                if not a:
                     continue
-                trel, tgt = a >> 16, a & 0xFFFF
-                dv = b >> 16
-                dv = dv - (1 << 16) if dv & 0x8000 else dv
-                kd = (b >> 8) & 0xFF
-                print(f"         t+{trel:d} ms target {tgt} ({dv:+d}) "
+                trel = (a >> 19) & 0xFFF
+                tgt = (a >> 6) & 0x1FFF
+                kd = (a >> 3) & 7
+                dv = f" ({tgt - prev:+d})" if prev is not None else ""
+                print(f"         t+{trel:d} ms target {tgt}{dv} "
                       f"{kd_names.get(kd, f'?{kd}')}")
+                prev = tgt
             continue
         if w[2] == FOCS:
             delta = w[4] - (1 << 32) if w[4] >> 31 else w[4]

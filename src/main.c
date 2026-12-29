@@ -133,11 +133,16 @@ static const uint8_t  M34_PAGE[] = { 5, 6, 7, 16 };
  * be rewritten between erases, so two writers sharing a page leave the bitwise
  * AND of both records, which is silent nonsense. */
 static const uint8_t  FOCUS_PAGE[] = { 20, 21, 22, 23, 29, 0, 1, 2, 4 };
-/* The retarget event ring, 6 events per page -- indexes left free by the
- * other writers (verified against a real slot map).  Written at park,
- * with FLST/FHIS/NORM: abrupt power-off loses them, like FLST. */
-static const uint8_t  RETG_PAGE[]  = { 3, 6, 7, 16, 26, 30 };
-#define RETG_PAGES (sizeof(RETG_PAGE) / sizeof(RETG_PAGE[0]))
+/* THE RETARGET EVENT LOG shares the M34 log's unused tail: pages
+ * { 6, 7, 16 } stay erased unless the body sent enough 0x34 records to
+ * fill them (none of the known bodies do -- A7C2/A7M3 log "0 moved"),
+ * so the ring trades nothing.  12 one-word events per page,
+ * (t_rel[12b] | target[13b] | kind[3b] | pad[4b]) -- the delta is the
+ * difference of neighbouring targets; t_rel saturates at 4095 ms. */
+#define RETG_PAGE0      6u
+#define RETG_PAGES      3u
+#define RETG_PER_PAGE   12u
+static uint8_t  g_m34_used;   /* bit n: M34_PAGE[1+n] written this boot */
 #define FOCUS_PAGES (sizeof(FOCUS_PAGE) / sizeof(FOCUS_PAGE[0]))
 
 /* The LAST few moves, written when the bus goes quiet.
@@ -1261,21 +1266,24 @@ static void shutdown_park(void)
 		trail_fhist(FHIST_PAGE);
 		focus_hist_page(FOCUS_LAST_PAGE);
 		norm_page();
-		/* THE RETARGET EVENT LOG: the ring's newest events, 2 words each --
-		 * A: (t_rel ms << 16) | target, B: (delta s16 << 16) | kind.
-		 * t_rel restarts per page.  Kinds: 0 formal, 1 lockout-drop,
-		 * 2 promotion (servo.h). */
+		/* THE RETARGET EVENT LOG: the ring's newest 36 events into the
+		 * M34 tail pages that stayed erased, 12 one-word events per page.
+		 * A page the 0x34 log took is skipped; events beyond the
+		 * remaining pages are dropped -- the ring is the whole record. */
 		{
 			uint8_t  n    = servo28_retg_count();
-			uint8_t  base = (uint8_t)(n > 36u ? n - 36u : 0u);
-			uint8_t  left = (uint8_t)(n - base);
-			uint8_t  pg, k;
+			uint8_t  cnt  = (uint8_t)(n > 36u ? 36u : n);
+			uint8_t  base = (uint8_t)(n - cnt);
+			uint8_t  pg, k, written = 0;
 
-			for (pg = 0; pg < RETG_PAGES && left > 0; pg++) {
+			for (pg = 0; pg < RETG_PAGES && written < cnt; pg++) {
 				uint32_t w2[16];
 				uint32_t t0 = 0;
 				uint8_t  inpage = 0;
 
+				if (g_m34_used & (1u << pg)) {
+					continue;          /* the 0x34 log owns this page */
+				}
 				for (i = 0; i < 16; i++) {
 					w2[i] = 0;
 				}
@@ -1283,27 +1291,30 @@ static void shutdown_park(void)
 				w2[1] = EM_DIAG_FORMAT;
 				w2[2] = TAG_RETG;
 				w2[3] = millis();
-				for (k = 0; k < 6 && left > 0; k++, left--) {
+				for (k = 0; k < RETG_PER_PAGE && written < cnt;
+				     k++, written++) {
 					uint32_t t;
 					uint16_t tg;
 					int16_t  dv;
 					uint8_t  kd;
-					uint16_t trel;
+					uint32_t trel;
 
-					servo28_retg((uint8_t)(base + pg * 6 + k),
+					servo28_retg((uint8_t)(base + written),
 					             &t, &tg, &dv, &kd);
-					trel = k ? (uint16_t)(t - t0) : 0u;
+					trel = k ? (uint32_t)(t - t0) : 0u;
+					if (trel > 4095u) {
+						trel = 4095u;
+					}
 					if (!k) {
 						t0 = t;
 					}
-					w2[4 + k * 2] = ((uint32_t)trel << 16) | tg;
-					w2[5 + k * 2] =
-					    ((uint32_t)(uint16_t)dv << 16)
-					    | ((uint32_t)kd << 8);
+					w2[4 + k] = ((trel & 0xFFFu) << 19)
+					            | ((tg & 0x1FFFu) << 6)
+					            | ((kd & 7u) << 3);
 					inpage++;
 				}
 				if (inpage) {
-					diag_page(RETG_PAGE[pg], w2, 16);
+					diag_page(RETG_PAGE0 + pg, w2, 16);
 				}
 			}
 		}
@@ -1613,6 +1624,9 @@ static void m34_pages(void)
 			}
 		}
 		diag_page(M34_PAGE[p], w, 16);
+		if (p > 0) {
+			g_m34_used |= (uint8_t)(1u << (p - 1));
+		}
 	}
 }
 

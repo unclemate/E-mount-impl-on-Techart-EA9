@@ -29,7 +29,7 @@ MAGIC = 0x544F5250
 # run when the firmware went to format 2 and this constant did not -- the boot
 # tally said the run had reached PA23 while its slot decoded as empty.
 # Acceptance is a range; per-field meaning is gated separately, where it changed.
-FORMATS = (1, 2, 3, 4, 5, 6, 7, 8)
+FORMATS = (1, 2, 3, 4, 5, 6, 7, 8, 9)
 FORMAT_LATEST = max(FORMATS)
 # Format-6 pages written by the d66ad22..(format-7 bump) builds carry the
 # trace-pair FOCS layout under the old format word; --f6-trace decodes them.
@@ -479,7 +479,15 @@ def decode_trail(blob, label):
             # body files the forecast under the next frame's image, so a
             # systematic nonzero here is a bias every scan-based AF decision
             # inherits from us, in these counts, in this sign.
-            if w[1] >= 6:
+            if w[1] >= 9:
+                s16 = lambda v: v - (1 << 16) if v & 0x8000 else v
+                lo5, hi5 = s16(w[14] >> 16), s16(w[14] & 0xFFFF)
+                lo1, hi1 = s16(w[15] >> 16), s16(w[15] & 0xFFFF)
+                print(f"         POS_A forecast error, lead scale 50 %: "
+                      f"{lo5:+d}..{hi5:+d} counts")
+                print(f"         POS_A forecast error, lead scale 100 %: "
+                      f"{lo1:+d}..{hi1:+d} counts")
+            elif w[1] >= 6:
                 s16 = lambda v: v - (1 << 16) if v & 0x8000 else v
                 lo, hi, n = s16(w[14] >> 16), s16(w[14] & 0xFFFF), w[15] & 0xFFFF
                 print(f"         POS_A forecast error over {n} frame(s): "

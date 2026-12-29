@@ -1763,7 +1763,10 @@ int main(void)
 			}
 			/* Running: pl[20..21] is the fresh position, and
 			 * pl[2..3] = POS_A leads it by the forecast term
-			 * (84b923b restored A = now + forecast06). */
+			 * (84b923b restored A = now + forecast06).  This
+			 * test pins the FULL-scale lead -- pin the scale,
+			 * the 2.12.6 A/B alternates it globally. */
+			em_set_posa_scale(100);
 			em_set_motor(1);
 			host_frame_sync();
 			em_sample_position(5050);

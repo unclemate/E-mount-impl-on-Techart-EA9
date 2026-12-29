@@ -1783,21 +1783,25 @@ static uint8_t  g_sub_valid;      /* g_sub[0] holds a real latch */
  * it did -- the forecast's score is kept against it (latch_frame). */
 static uint16_t g_posA_sent;
 static uint8_t  g_posA_valid;
-static int32_t  g_fe_min, g_fe_max;
-static uint16_t g_fe_n;
+/* The POS_A forecast score per lead-scale bucket: 0 = scale 50 %, 1 =
+ * scale 100 %.  The 2.12.6 A/B alternates the scale every 256 POS_A
+ * frames (~8 s), so one session scores both against the same scenes. */
+static int32_t  g_fe_min[2], g_fe_max[2];
+static uint16_t g_fe_n[2];
 
-void em_fcst_err_get(int16_t *lo, int16_t *hi, uint16_t *n)
+void em_fcst_err_get(uint8_t bucket, int16_t *lo, int16_t *hi)
 {
-	*lo = (int16_t)g_fe_min;
-	*hi = (int16_t)g_fe_max;
-	*n  = g_fe_n;
+	*lo = (int16_t)g_fe_min[bucket & 1u];
+	*hi = (int16_t)g_fe_max[bucket & 1u];
 }
 static uint32_t g_sub_vd;         /* em_vd_edges at that latch */
 static int16_t  g_frame_disp;     /* L[0] minus the previous L[0], per frame */
 static int32_t  g_v0_q8;          /* speed at the latch, units/ms x 256 */
 
 /* The forecast's mechanism model (em_set_forecast_model), units/ms x 256. */
-static uint8_t  g_posa_scale_pct = 100u;
+static uint8_t  g_posa_scale_pct = 50u;
+static uint8_t  g_posa_bucket;    /* the scale bucket POS_A was built under */
+static uint16_t g_posa_frm;       /* POS_A frames since the last scale flip */
 /* 2.12.6 A/B: the storm dumps (RETG) showed the body's targets swinging
  * +-100-520 counts per frame after a manual change; the lead the body
  * reads (POS_A over POS_B) is our forecast's upper bound, halved here to
@@ -1809,7 +1813,8 @@ static uint16_t g_fc_tau_ms = 26u;
 
 void em_set_posa_scale(uint8_t pct)
 {
-	g_posa_scale_pct = pct;
+	/* 0 (A == B) stalls the shutter; >100 over-anticipates. */
+	g_posa_scale_pct = pct < 1u ? 1u : (pct > 100u ? 100u : pct);
 }
 
 void em_set_forecast_model(uint32_t v_cap_ups, uint32_t v_sat_ups,
@@ -2007,16 +2012,17 @@ static void latch_frame(void)
 	 * systematically leads or lags, every scan-based AF decision inherits
 	 * the bias.  Session-wide; read by trail_fhist into the FHIS page. */
 	if (g_posA_valid && g_sub_valid) {
+		uint8_t b = g_posa_bucket;
 		int32_t fe = (int32_t)g_posA_sent - L[SUB_N];
 
-		if (g_fe_n == 0 || fe < g_fe_min) {
-			g_fe_min = fe;
+		if (g_fe_n[b] == 0 || fe < g_fe_min[b]) {
+			g_fe_min[b] = fe;
 		}
-		if (g_fe_n == 0 || fe > g_fe_max) {
-			g_fe_max = fe;
+		if (g_fe_n[b] == 0 || fe > g_fe_max[b]) {
+			g_fe_max[b] = fe;
 		}
-		if (g_fe_n < 0xFFFFu) {
-			g_fe_n++;
+		if (g_fe_n[b] < 0xFFFFu) {
+			g_fe_n[b]++;
 		}
 	}
 	for (k = 1; k <= SUB_N; k++) {
@@ -2204,9 +2210,22 @@ static void status06_focus(void)
 			 * it sees no progress and stalls the shutter until
 			 * the move ends (field report: freeze on shutter
 			 * while the motor ran, self-recovering). */
+			/* THE 2.12.6 A/B: alternate the lead scale every
+			 * 256 POS_A frames (~8 s) -- both modes score
+			 * against the same scenes in one dump. */
+			if (++g_posa_frm >= 256u) {
+				g_posa_frm = 0;
+				g_posa_scale_pct = (g_posa_scale_pct == 50u)
+				                   ? 100u : 50u;
+			}
+			g_posa_bucket = (g_posa_scale_pct >= 75u) ? 1u : 0u;
 			left = (int32_t)g_pos_target - g_pos_now;
 			d    = forecast06(left, m);
-			d    = (d * (int32_t)g_posa_scale_pct) / 100;
+			/* Round away from zero: a +-1 forecast must not
+			 * scale to 0 -- A == B stalls the shutter. */
+			d = d >= 0
+			    ? (d * (int32_t)g_posa_scale_pct + 50) / 100
+			    : -((-d * (int32_t)g_posa_scale_pct + 50) / 100);
 			pa = clamp_travel((int32_t)g_pos_now + d);
 			put16(em_msg_06, EM06_POS_A, pa);
 			g_posA_sent  = pa;

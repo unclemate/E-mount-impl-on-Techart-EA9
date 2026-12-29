@@ -492,11 +492,11 @@ def decode_trail(blob, label):
             prev = None
             for k in range(12):
                 a = w[4 + k]
-                if not a:
-                    continue
+                kd = (a >> 3) & 7
+                if kd == 7:
+                    break            # the writer's empty-slot sentinel
                 trel = (a >> 19) & 0xFFF
                 tgt = (a >> 6) & 0x1FFF
-                kd = (a >> 3) & 7
                 dv = f" ({tgt - prev:+d})" if prev is not None else ""
                 print(f"         t+{trel:d} ms target {tgt}{dv} "
                       f"{kd_names.get(kd, f'?{kd}')}")

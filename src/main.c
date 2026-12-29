@@ -134,14 +134,17 @@ static const uint8_t  M34_PAGE[] = { 5, 6, 7, 16 };
  * AND of both records, which is silent nonsense. */
 static const uint8_t  FOCUS_PAGE[] = { 20, 21, 22, 23, 29, 0, 1, 2, 4 };
 /* THE RETARGET EVENT LOG shares the M34 log's unused tail: pages
- * { 6, 7, 16 } stay erased unless the body sent enough 0x34 records to
- * fill them (none of the known bodies do -- A7C2/A7M3 log "0 moved"),
- * so the ring trades nothing.  12 one-word events per page,
+ * { 6, 16 } stay erased unless the body sent enough 0x34 records to
+ * reach them (none of the known bodies do -- A7C2/A7M3 log "0 moved"),
+ * so the ring trades nothing.  Page 7 is the calibration-entry page
+ * (ENTR) and page 5 always carries the 0x34 log itself -- both off
+ * limits.  12 one-word events per page, newest 24 events kept:
  * (t_rel[12b] | target[13b] | kind[3b] | pad[4b]) -- the delta is the
  * difference of neighbouring targets; t_rel saturates at 4095 ms. */
-#define RETG_PAGE0      6u
-#define RETG_PAGES      3u
+#define RETG_PAGES      2u
 #define RETG_PER_PAGE   12u
+static const uint8_t  RETG_PAGE[]     = { 6u, 16u };
+static const uint8_t  RETG_M34_BIT[]  = { 1u, 4u };
 static uint8_t  g_m34_used;   /* bit n: M34_PAGE[1+n] written this boot */
 #define FOCUS_PAGES (sizeof(FOCUS_PAGE) / sizeof(FOCUS_PAGE[0]))
 
@@ -1276,16 +1279,19 @@ static void shutdown_park(void)
 			uint8_t  base = (uint8_t)(n - cnt);
 			uint8_t  pg, k, written = 0;
 
-			for (pg = 0; pg < RETG_PAGES && written < cnt; pg++) {
+			for (pg = 0; pg < RETG_PAGES; pg++) {
 				uint32_t w2[16];
 				uint32_t t0 = 0;
 				uint8_t  inpage = 0;
 
-				if (g_m34_used & (1u << pg)) {
+				if (g_m34_used & RETG_M34_BIT[pg]) {
 					continue;          /* the 0x34 log owns this page */
 				}
+				/* Unused slots carry kind 7 -- unreachable by a real
+				 * event (kinds 0-2), so the decoder can tell an empty
+				 * slot from a legit target-0 event.  Kind 7 << 3. */
 				for (i = 0; i < 16; i++) {
-					w2[i] = 0;
+					w2[i] = 0x38u;
 				}
 				w2[0] = EM_DIAG_MAGIC;
 				w2[1] = EM_DIAG_FORMAT;
@@ -1314,7 +1320,7 @@ static void shutdown_park(void)
 					inpage++;
 				}
 				if (inpage) {
-					diag_page(RETG_PAGE0 + pg, w2, 16);
+					diag_page(RETG_PAGE[pg], w2, 16);
 				}
 			}
 		}

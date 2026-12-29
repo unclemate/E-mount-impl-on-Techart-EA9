@@ -1275,8 +1275,9 @@ static void shutdown_park(void)
 		 * remaining pages are dropped -- the ring is the whole record. */
 		{
 			uint8_t  n    = servo28_retg_count();
-			uint8_t  cnt  = (uint8_t)(n > 36u ? 36u : n);
-			uint8_t  base = (uint8_t)(n - cnt);
+			uint8_t  cnt  = (uint8_t)(n > RETG_PAGES * RETG_PER_PAGE
+			                             ? RETG_PAGES * RETG_PER_PAGE : n);
+			uint8_t  base = (uint8_t)(n - cnt);   /* the NEWEST cnt events */
 			uint8_t  pg, k, written = 0;
 
 			for (pg = 0; pg < RETG_PAGES; pg++) {

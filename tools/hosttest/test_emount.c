@@ -454,6 +454,7 @@ int main(void)
 		}
 	}
 
+
 	/* --- message 0x34: the timed move ---------------------------------
 	 * A 32-byte frame of its own: pl[0..1] operand, pl[3] mode, pl[4] ms to
 	 * the deadline.  The mode decodes as a 0x04 Move's; the planner (main.c)
@@ -4532,6 +4533,62 @@ int main(void)
 		}
 
 		host_cfg_reset();
+	}
+
+	/* --- THE POS_A LEAD SCALE (2.12.6 A/B) ----------------------------
+	 * The body reads POS_A's lead over POS_B as the move's progress;
+	 * the storm dumps showed its targets swinging +-100-520 counts per
+	 * frame after a manual change.  em_set_posa_scale halves that lead:
+	 * mid-move it must stay positive (A == B stalls the shutter --
+	 * field report) and shrink to about half of full scale. */
+	{
+		extern void em_set_posa_scale(uint8_t pct);
+		int before, lead100, lead50, k;
+		/* pl[20..21] POS_A, pl[2..3] POS_B (emount.c EM06_POS_*) */
+		/* pl[20..21] POS_A, pl[2..3] POS_B -- emount.c's EM06_POS_* */
+		#define T_POSA 0x08
+		#define T_POSB 0x1A
+
+		em_set_posa_scale(100);
+		em_set_motor(1);
+		em_set_focus_position(5000, 5400);
+		host_frame_sync();
+		em_poll();
+		for (k = 0; k < 3; k++) {
+			host_frame_sync();
+			em_poll();
+		}
+		before = sent_n;
+		host_frame_sync();
+		em_poll();
+		check_frame(before,     0x05, "posa scale: status 0x05");
+		check_frame(before + 1, 0x06, "posa scale: status 0x06");
+		lead100 = (int)em_msg_06[T_POSA]
+		          + 256 * (int)em_msg_06[T_POSA + 1]
+		          - (int)em_msg_06[T_POSB]
+		          - 256 * (int)em_msg_06[T_POSB + 1];
+
+		em_set_posa_scale(50);
+		em_set_motor(1);
+		em_set_focus_position(5000, 5400);
+		host_frame_sync();
+		em_poll();
+		check_frame(before,     0x05, "posa scale: status 0x05 (50)");
+		check_frame(before + 1, 0x06, "posa scale: status 0x06 (50)");
+		lead50 = (int)em_msg_06[T_POSA]
+		         + 256 * (int)em_msg_06[T_POSA + 1]
+		         - (int)em_msg_06[T_POSB]
+		         - 256 * (int)em_msg_06[T_POSB + 1];
+		em_set_posa_scale(100);
+
+		if (lead50 <= 0) {
+			fail("posa scale: lead 50%% = %d -- A == B freezes the "
+			     "shutter", lead50);
+		}
+		if (2 * lead50 > lead100 + 2 || 2 * lead50 < lead100 - 2) {
+			fail("posa scale: lead 50%% = %d vs 100%% = %d -- not "
+			     "half", lead50, lead100);
+		}
 	}
 
 	printf("%d frames sent, %u received, %d failure(s)\n",

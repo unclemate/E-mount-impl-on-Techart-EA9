@@ -1797,9 +1797,20 @@ static int16_t  g_frame_disp;     /* L[0] minus the previous L[0], per frame */
 static int32_t  g_v0_q8;          /* speed at the latch, units/ms x 256 */
 
 /* The forecast's mechanism model (em_set_forecast_model), units/ms x 256. */
+static uint8_t  g_posa_scale_pct = 100u;
+/* 2.12.6 A/B: the storm dumps (RETG) showed the body's targets swinging
+ * +-100-520 counts per frame after a manual change; the lead the body
+ * reads (POS_A over POS_B) is our forecast's upper bound, halved here to
+ * see whether a shorter lead settles its flip-flopping.  100 = 2.12.5. */
+
 static uint32_t g_fc_cap_q8 = 1600u;   /* 25 counts/ms = 6.25 units/ms, cruise */
 static uint32_t g_fc_sat_q8 = 2926u;   /* 45.7 counts/ms, duty 1280 */
 static uint16_t g_fc_tau_ms = 26u;
+
+void em_set_posa_scale(uint8_t pct)
+{
+	g_posa_scale_pct = pct;
+}
 
 void em_set_forecast_model(uint32_t v_cap_ups, uint32_t v_sat_ups,
                            uint16_t tau_ms)
@@ -2195,6 +2206,7 @@ static void status06_focus(void)
 			 * while the motor ran, self-recovering). */
 			left = (int32_t)g_pos_target - g_pos_now;
 			d    = forecast06(left, m);
+			d    = (d * (int32_t)g_posa_scale_pct) / 100;
 			pa = clamp_travel((int32_t)g_pos_now + d);
 			put16(em_msg_06, EM06_POS_A, pa);
 			g_posA_sent  = pa;

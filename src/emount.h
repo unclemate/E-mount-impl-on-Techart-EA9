@@ -204,6 +204,7 @@ void em_set_motor(int8_t dir);
  * files that forecast under the next frame's image, so this is the bias, one
  * frame wide, that a scan-based AF decision inherits from us. */
 void em_fcst_err_get(uint8_t bucket, int16_t *lo, int16_t *hi);
+uint16_t em_fcst_err_n(uint8_t bucket);
 
 /* Message 0x06 payload[32..38]: the position trace within the last frame.
  * Call with the position just read (protocol units), as often as the loop

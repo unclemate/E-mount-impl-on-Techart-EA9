@@ -1794,6 +1794,11 @@ void em_fcst_err_get(uint8_t bucket, int16_t *lo, int16_t *hi)
 	*lo = (int16_t)g_fe_min[bucket & 1u];
 	*hi = (int16_t)g_fe_max[bucket & 1u];
 }
+
+uint16_t em_fcst_err_n(uint8_t bucket)
+{
+	return g_fe_n[bucket & 1u];
+}
 static uint32_t g_sub_vd;         /* em_vd_edges at that latch */
 static int16_t  g_frame_disp;     /* L[0] minus the previous L[0], per frame */
 static int32_t  g_v0_q8;          /* speed at the latch, units/ms x 256 */
@@ -2224,8 +2229,8 @@ static void status06_focus(void)
 			/* Round away from zero: a +-1 forecast must not
 			 * scale to 0 -- A == B stalls the shutter. */
 			d = d >= 0
-			    ? (d * (int32_t)g_posa_scale_pct + 50) / 100
-			    : -((-d * (int32_t)g_posa_scale_pct + 50) / 100);
+			    ? (d * (int32_t)g_posa_scale_pct + 99) / 100
+			    : -((-d * (int32_t)g_posa_scale_pct + 99) / 100);
 			pa = clamp_travel((int32_t)g_pos_now + d);
 			put16(em_msg_06, EM06_POS_A, pa);
 			g_posA_sent  = pa;

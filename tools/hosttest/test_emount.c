@@ -455,6 +455,7 @@ int main(void)
 	}
 
 
+
 	/* --- message 0x34: the timed move ---------------------------------
 	 * A 32-byte frame of its own: pl[0..1] operand, pl[3] mode, pl[4] ms to
 	 * the deadline.  The mode decodes as a 0x04 Move's; the planner (main.c)
@@ -4591,6 +4592,34 @@ int main(void)
 		if (2 * lead50 > lead100 + 2 || 2 * lead50 < lead100 - 2) {
 			fail("posa scale: lead 50%% = %d vs 100%% = %d -- not "
 			     "half", lead50, lead100);
+		}
+	}
+
+	/* --- THE LEAD-SCALE ALTERNATION -----------------------------------
+	 * 600 moving status frames (~8 s of POS_A builds per 256-frame
+	 * flip): both score buckets must end up non-empty, proving the
+	 * alternation actually ran.  The servo under the harness tracks
+	 * instantly, so the forecast errors hover near zero -- only the
+	 * frame counts are the evidence. */
+	{
+		uint16_t n5, n1;
+		unsigned k;
+
+		em_set_posa_scale(50);
+		em_set_motor(1);
+		for (k = 0; k < 600; k++) {
+			em_sample_position(5000 + k);
+			em_set_focus_position(5000 + k, 5600);
+			host_frame_sync();
+			em_poll();
+		}
+		em_set_posa_scale(100);
+		n5 = em_fcst_err_n(0);
+		n1 = em_fcst_err_n(1);
+		if (n5 < 200 || n1 < 200) {
+			fail("lead-scale alternation: bucket 50%% scored %u, "
+			     "bucket 100%% scored %u (want >= 200 each)",
+			     n5, n1);
 		}
 	}
 

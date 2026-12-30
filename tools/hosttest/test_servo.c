@@ -1843,7 +1843,7 @@ static void check_servo28_retg_log(void)
 	uint32_t t;
 	uint16_t tg;
 	int16_t  dv;
-	uint8_t  kd;
+	uint8_t  kd, bk;
 	double   v = crawl_slow();
 
 	sim_reset();
@@ -1860,7 +1860,7 @@ static void check_servo28_retg_log(void)
 	 * formal re-aims, oldest first. */
 	uint8_t count = servo28_retg_count();
 	for (uint8_t k = 0; k < 3; k++) {
-		if (!servo28_retg((uint8_t)(count - 3 + k), &t, &tg, &dv, &kd)
+		if (!servo28_retg((uint8_t)(count - 3 + k), &t, &tg, &dv, &kd, &bk)
 		    || kd != EM_RETG_FORMAL || dv != 40) {
 			fail("servo28 retg log: tail %u kind %u delta %d",
 			     k, kd, dv);
@@ -1875,7 +1875,7 @@ static void check_servo28_retg_lockout_kinds(void)
 	uint32_t t;
 	uint16_t tg;
 	int16_t  dv;
-	uint8_t  kd;
+	uint8_t  kd, bk;
 	uint8_t  lockouts = 0;
 
 	sim_reset();
@@ -1890,7 +1890,7 @@ static void check_servo28_retg_lockout_kinds(void)
 	/* Tail-read: the newest 10 entries are this leg's lockout drops. */
 	uint8_t count = servo28_retg_count();
 	for (uint8_t k = (uint8_t)(count - 10); k < count; k++) {
-		servo28_retg(k, &t, &tg, &dv, &kd);
+		servo28_retg(k, &t, &tg, &dv, &kd, &bk);
 		if (kd != EM_RETG_LOCKOUT) {
 			fail("servo28 retg lockout kinds: entry %u kind %u",
 			     k, kd);
@@ -1909,7 +1909,7 @@ static void check_servo28_retg_promote_kinds(void)
 	uint32_t t;
 	uint16_t tg;
 	int16_t  dv;
-	uint8_t  kd;
+	uint8_t  kd, bk;
 	uint8_t  promotes = 0;
 
 	sim_reset();
@@ -1924,7 +1924,7 @@ static void check_servo28_retg_promote_kinds(void)
 	/* Tail-read: the newest 4 entries are this leg's promotions. */
 	uint8_t count = servo28_retg_count();
 	for (uint8_t k = (uint8_t)(count - 4); k < count; k++) {
-		servo28_retg(k, &t, &tg, &dv, &kd);
+		servo28_retg(k, &t, &tg, &dv, &kd, &bk);
 		if (kd != EM_RETG_PROMOTE) {
 			fail("servo28 retg promote kinds: entry %u kind %u",
 			     k, kd);

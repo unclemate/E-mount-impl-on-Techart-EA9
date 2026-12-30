@@ -75,9 +75,11 @@ static struct {
 	uint16_t target;
 	int16_t  delta;
 	uint8_t  kind;
+	uint8_t  bucket;   /* the lead-scale bucket stamped on this event */
 } retg_ring[SERVO28_RETG_DEPTH];
 static uint8_t retg_head;   /* next write slot */
 static uint8_t retg_count;  /* saturates at SERVO28_RETG_DEPTH */
+static uint8_t retg_bucket; /* the lead-scale bucket, pushed per POS_A frame */
 
 static void retg_log(uint32_t now, uint16_t target, int16_t delta,
                      uint8_t kind)
@@ -87,10 +89,16 @@ static void retg_log(uint32_t now, uint16_t target, int16_t delta,
 	retg_ring[retg_head].target = target;
 	retg_ring[retg_head].delta  = delta;
 	retg_ring[retg_head].kind   = kind;
+	retg_ring[retg_head].bucket = retg_bucket;
 	retg_head = (uint8_t)((retg_head + 1u) % SERVO28_RETG_DEPTH);
 	if (retg_count < SERVO28_RETG_DEPTH) {
 		retg_count++;
 	}
+}
+
+void servo28_set_bucket(uint8_t b)
+{
+	retg_bucket = b;
 }
 
 uint8_t servo28_retg_count(void)
@@ -99,7 +107,7 @@ uint8_t servo28_retg_count(void)
 }
 
 uint8_t servo28_retg(uint8_t idx, uint32_t *t_ms, uint16_t *target,
-                     int16_t *delta, uint8_t *kind)
+                     int16_t *delta, uint8_t *kind, uint8_t *bucket)
 {
 	uint8_t first = (retg_count < SERVO28_RETG_DEPTH) ? 0 : retg_head;
 
@@ -111,6 +119,7 @@ uint8_t servo28_retg(uint8_t idx, uint32_t *t_ms, uint16_t *target,
 	*target = retg_ring[idx].target;
 	*delta  = retg_ring[idx].delta;
 	*kind   = retg_ring[idx].kind;
+	*bucket = retg_ring[idx].bucket;
 	return 1;
 }
 

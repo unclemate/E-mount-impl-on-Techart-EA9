@@ -176,6 +176,8 @@ void em_pump_status(void);
  * (`target == pos` when nothing is moving).  Stored, not sent: message 0x06
  * carries them at the next status frame (emount.c, status06_focus). */
 void em_set_focus_position(int32_t pos, int32_t target);
+void em_set_posa_scale(uint8_t pct);   /* the POS_A lead scale, % (2.12.6 A/B) */
+void em_set_bucket_push(void (*f)(uint8_t)); /* wires the retg bucket stamping */
 
 /* The mechanism's limits, for message 0x06 pl[2..3]'s forecast, in protocol
  * units: the speed cap of the running move, the speed at full duty, and the
@@ -202,7 +204,8 @@ void em_set_motor(int8_t dir);
  * from the position actually latched at the following frame sync.  The body
  * files that forecast under the next frame's image, so this is the bias, one
  * frame wide, that a scan-based AF decision inherits from us. */
-void em_fcst_err_get(int16_t *lo, int16_t *hi, uint16_t *n);
+void em_fcst_err_get(uint8_t bucket, int16_t *lo, int16_t *hi);
+uint16_t em_fcst_err_n(uint8_t bucket);
 
 /* Message 0x06 payload[32..38]: the position trace within the last frame.
  * Call with the position just read (protocol units), as often as the loop

@@ -234,15 +234,17 @@ void trail_fhist(uint32_t page)
 		w[11 + i / 2] |= (v & 0xFFFFu) << (16 * (i % 2));
 	}
 	/* w[14..15] are free while EM_MODE_SLOTS stays 6: the POS_A forecast
-	 * score -- smallest and largest error against the next sync's latch,
-	 * signed halves, and how many frames went into them. */
+	 * score of the 2.12.6 lead-scale A/B -- scale-50 min/max in w[14],
+	 * scale-100 min/max in w[15] (s16 halves, against the next sync's
+	 * latch).  The frame counts are not carried -- the storm density
+	 * lives in the RETG pages. */
 	{
-		int16_t  lo, hi;
-		uint16_t n;
+		int16_t lo5, hi5, lo1, hi1;
 
-		em_fcst_err_get(&lo, &hi, &n);
-		w[14] = ((uint32_t)(uint16_t)lo << 16) | (uint16_t)hi;
-		w[15] = n;
+		em_fcst_err_get(0u, &lo5, &hi5);
+		em_fcst_err_get(1u, &lo1, &hi1);
+		w[14] = ((uint32_t)(uint16_t)lo5 << 16) | (uint16_t)hi5;
+		w[15] = ((uint32_t)(uint16_t)lo1 << 16) | (uint16_t)hi1;
 	}
 	diag_page(page, w, 16);
 }

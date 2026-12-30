@@ -139,7 +139,7 @@ static const uint8_t  FOCUS_PAGE[] = { 20, 21, 22, 23, 29, 0, 1, 2, 4 };
  * so the ring trades nothing.  Page 7 is the calibration-entry page
  * (ENTR) and page 5 always carries the 0x34 log itself -- both off
  * limits.  12 one-word events per page, newest 24 events kept:
- * (t_rel[12b] | target[13b] | kind[3b] | pad[4b]) -- the delta is the
+ * (t_rel[12b] | target[13b] | kind[3b] | bucket[1b] | pad[3b]) -- the delta is the
  * difference of neighbouring targets; t_rel saturates at 4095 ms. */
 #define RETG_PAGES      2u
 #define RETG_PER_PAGE   12u
@@ -1303,11 +1303,12 @@ static void shutdown_park(void)
 					uint32_t t;
 					uint16_t tg;
 					int16_t  dv;
-					uint8_t  kd;
+					uint8_t  kd, bk;
 					uint32_t trel;
 
 					servo28_retg((uint8_t)(base + written),
-					             &t, &tg, &dv, &kd);
+					             &t, &tg, &dv, &kd,
+					             &bk);
 					trel = k ? (uint32_t)(t - t0) : 0u;
 					if (trel > 4095u) {
 						trel = 4095u;
@@ -1317,7 +1318,8 @@ static void shutdown_park(void)
 					}
 					w2[4 + k] = ((trel & 0xFFFu) << 19)
 					            | ((tg & 0x1FFFu) << 6)
-					            | ((kd & 7u) << 3);
+					            | ((kd & 7u) << 3)
+					            | (bk & 1u);
 					inpage++;
 				}
 				if (inpage) {
@@ -1886,6 +1888,7 @@ static uint8_t focus_retarget(int32_t *target)
  * model, duty = v / ff_div + ff_offset, solved for v), and its time constant. */
 static void forecast_model(const struct servo_cfg *cfg)
 {
+	em_set_bucket_push(servo28_set_bucket);
 	uint32_t v_sat = cfg->duty_max > cfg->ff_offset
 	                 ? (uint32_t)(cfg->duty_max - cfg->ff_offset) * cfg->ff_div
 	                 : 0u;

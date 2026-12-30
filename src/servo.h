@@ -521,8 +521,9 @@ void servo28_move_rel(int32_t delta_counts, const struct servo_cfg *cfg,
 #define EM_RETG_FORMAL  0u
 #define EM_RETG_LOCKOUT 1u
 #define EM_RETG_PROMOTE 2u
+void servo28_set_bucket(uint8_t b);   /* the lead-scale bucket, per POS_A frame */
 uint8_t servo28_retg_count(void);
 uint8_t servo28_retg(uint8_t idx, uint32_t *t_ms, uint16_t *target,
-                     int16_t *delta, uint8_t *kind);
+                     int16_t *delta, uint8_t *kind, uint8_t *bucket);
 
 #endif

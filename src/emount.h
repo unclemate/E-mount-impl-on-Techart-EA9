@@ -177,6 +177,7 @@ void em_pump_status(void);
  * carries them at the next status frame (emount.c, status06_focus). */
 void em_set_focus_position(int32_t pos, int32_t target);
 void em_set_posa_scale(uint8_t pct);   /* the POS_A lead scale, % (2.12.6 A/B) */
+void em_set_bucket_push(void (*f)(uint8_t)); /* wires the retg bucket stamping */
 
 /* The mechanism's limits, for message 0x06 pl[2..3]'s forecast, in protocol
  * units: the speed cap of the running move, the speed at full duty, and the

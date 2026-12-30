@@ -42,6 +42,7 @@
 #include "cfg.h"
 #include "delay.h"
 #include "emount.h"
+#include "servo.h"
 #include "diag.h"
 #include "emount_packets.h"
 #include "em_uart.h"
@@ -1806,6 +1807,9 @@ static int32_t  g_v0_q8;          /* speed at the latch, units/ms x 256 */
 /* The forecast's mechanism model (em_set_forecast_model), units/ms x 256. */
 static uint8_t  g_posa_scale_pct = 50u;
 static uint8_t  g_posa_bucket;    /* the scale bucket POS_A was built under */
+/* The bucket push (wired to servo28_set_bucket by main.c; NULL in the
+ * emount unit harness, which skips the stamping). */
+static void (*g_bucket_push)(uint8_t);
 static uint16_t g_posa_frm;       /* POS_A frames since the last scale flip */
 /* 2.12.6 A/B: the storm dumps (RETG) showed the body's targets swinging
  * +-100-520 counts per frame after a manual change; the lead the body
@@ -1815,6 +1819,11 @@ static uint16_t g_posa_frm;       /* POS_A frames since the last scale flip */
 static uint32_t g_fc_cap_q8 = 1600u;   /* 25 counts/ms = 6.25 units/ms, cruise */
 static uint32_t g_fc_sat_q8 = 2926u;   /* 45.7 counts/ms, duty 1280 */
 static uint16_t g_fc_tau_ms = 26u;
+
+void em_set_bucket_push(void (*f)(uint8_t))
+{
+	g_bucket_push = f;
+}
 
 void em_set_posa_scale(uint8_t pct)
 {
@@ -2224,6 +2233,9 @@ static void status06_focus(void)
 				                   ? 100u : 50u;
 			}
 			g_posa_bucket = (g_posa_scale_pct >= 75u) ? 1u : 0u;
+			if (g_bucket_push) {
+				g_bucket_push(g_posa_bucket);
+			}
 			left = (int32_t)g_pos_target - g_pos_now;
 			d    = forecast06(left, m);
 			/* Round away from zero: a +-1 forecast must not

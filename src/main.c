@@ -1303,11 +1303,12 @@ static void shutdown_park(void)
 					uint32_t t;
 					uint16_t tg;
 					int16_t  dv;
-					uint8_t  kd;
+					uint8_t  kd, bk;
 					uint32_t trel;
 
 					servo28_retg((uint8_t)(base + written),
-					             &t, &tg, &dv, &kd);
+					             &t, &tg, &dv, &kd,
+					             &bk);
 					trel = k ? (uint32_t)(t - t0) : 0u;
 					if (trel > 4095u) {
 						trel = 4095u;
@@ -1317,7 +1318,8 @@ static void shutdown_park(void)
 					}
 					w2[4 + k] = ((trel & 0xFFFu) << 19)
 					            | ((tg & 0x1FFFu) << 6)
-					            | ((kd & 7u) << 3);
+					            | ((kd & 7u) << 3)
+					            | (bk & 1u);
 					inpage++;
 				}
 				if (inpage) {
@@ -1886,6 +1888,7 @@ static uint8_t focus_retarget(int32_t *target)
  * model, duty = v / ff_div + ff_offset, solved for v), and its time constant. */
 static void forecast_model(const struct servo_cfg *cfg)
 {
+	em_set_bucket_push(servo28_set_bucket);
 	uint32_t v_sat = cfg->duty_max > cfg->ff_offset
 	                 ? (uint32_t)(cfg->duty_max - cfg->ff_offset) * cfg->ff_div
 	                 : 0u;

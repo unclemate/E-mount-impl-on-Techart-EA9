@@ -139,7 +139,7 @@ static const uint8_t  FOCUS_PAGE[] = { 20, 21, 22, 23, 29, 0, 1, 2, 4 };
  * so the ring trades nothing.  Page 7 is the calibration-entry page
  * (ENTR) and page 5 always carries the 0x34 log itself -- both off
  * limits.  12 one-word events per page, newest 24 events kept:
- * (t_rel[12b] | target[13b] | kind[3b] | pad[4b]) -- the delta is the
+ * (t_rel[12b] | target[13b] | kind[3b] | bucket[1b] | pad[3b]) -- the delta is the
  * difference of neighbouring targets; t_rel saturates at 4095 ms. */
 #define RETG_PAGES      2u
 #define RETG_PER_PAGE   12u

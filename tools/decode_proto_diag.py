@@ -503,12 +503,14 @@ def decode_trail(blob, label):
                 kd = (a >> 3) & 7
                 if kd == 7:
                     break            # the writer's empty-slot sentinel
-                sc = "50 %" if a & 1 else "100 %"
+                # the bucket bit only exists on format >= 9 pages
+                lead = (f" [lead {sc}]" if (sc := "50 %" if a & 1 else "100 %")
+                        else "") if w[1] >= 9 else ""
                 trel = (a >> 19) & 0xFFF
                 tgt = (a >> 6) & 0x1FFF
                 dv = f" ({tgt - prev:+d})" if prev is not None else ""
                 print(f"         t+{trel:d} ms target {tgt}{dv} "
-                      f"{kd_names.get(kd, f'?{kd}')} [lead {sc}]")
+                      f"{kd_names.get(kd, f'?{kd}')}{lead}")
                 prev = tgt
             continue
         if w[2] == FOCS:

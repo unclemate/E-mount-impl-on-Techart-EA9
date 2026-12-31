@@ -1785,8 +1785,9 @@ static uint8_t  g_sub_valid;      /* g_sub[0] holds a real latch */
 static uint16_t g_posA_sent;
 static uint8_t  g_posA_valid;
 /* The POS_A forecast score per lead-scale bucket: 0 = scale 50 %, 1 =
- * scale 100 %.  The 2.12.6 A/B alternates the scale every 256 POS_A
- * frames (~8 s), so one session scores both against the same scenes. */
+ * scale 100 %.  The scale no longer alternates (2.12.7 = constant 100 %),
+ * but the per-bucket scoring stays so a future A/B needs no new trail
+ * format. */
 static int32_t  g_fe_min[2], g_fe_max[2];
 static uint16_t g_fe_n[2];
 
@@ -1805,16 +1806,15 @@ static int16_t  g_frame_disp;     /* L[0] minus the previous L[0], per frame */
 static int32_t  g_v0_q8;          /* speed at the latch, units/ms x 256 */
 
 /* The forecast's mechanism model (em_set_forecast_model), units/ms x 256. */
-static uint8_t  g_posa_scale_pct = 50u;
+static uint8_t  g_posa_scale_pct = 100u;
 static uint8_t  g_posa_bucket;    /* the scale bucket POS_A was built under */
 /* The bucket push (wired to servo28_set_bucket by main.c; NULL in the
  * emount unit harness, which skips the stamping). */
 static void (*g_bucket_push)(uint8_t);
-static uint16_t g_posa_frm;       /* POS_A frames since the last scale flip */
-/* 2.12.6 A/B: the storm dumps (RETG) showed the body's targets swinging
- * +-100-520 counts per frame after a manual change; the lead the body
- * reads (POS_A over POS_B) is our forecast's upper bound, halved here to
- * see whether a shorter lead settles its flip-flopping.  100 = 2.12.5. */
+/* Lead scale: 2.12.6 ran a 50 %/100 % A/B, but the RETG bucket tags were
+ * mislabeled by the decoder and the 50 % storm sample was overwritten by
+ * the ring -- indeterminate, no evidence of benefit.  2.12.7 stays at the
+ * known 100 % baseline; the setter remains for tests. */
 
 static uint32_t g_fc_cap_q8 = 1600u;   /* 25 counts/ms = 6.25 units/ms, cruise */
 static uint32_t g_fc_sat_q8 = 2926u;   /* 45.7 counts/ms, duty 1280 */
@@ -2224,14 +2224,6 @@ static void status06_focus(void)
 			 * it sees no progress and stalls the shutter until
 			 * the move ends (field report: freeze on shutter
 			 * while the motor ran, self-recovering). */
-			/* THE 2.12.6 A/B: alternate the lead scale every
-			 * 256 POS_A frames (~8 s) -- both modes score
-			 * against the same scenes in one dump. */
-			if (++g_posa_frm >= 256u) {
-				g_posa_frm = 0;
-				g_posa_scale_pct = (g_posa_scale_pct == 50u)
-				                   ? 100u : 50u;
-			}
 			g_posa_bucket = (g_posa_scale_pct >= 75u) ? 1u : 0u;
 			if (g_bucket_push) {
 				g_bucket_push(g_posa_bucket);

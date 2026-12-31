@@ -1765,8 +1765,8 @@ int main(void)
 			/* Running: pl[20..21] is the fresh position, and
 			 * pl[2..3] = POS_A leads it by the forecast term
 			 * (84b923b restored A = now + forecast06).  This
-			 * test pins the FULL-scale lead -- pin the scale,
-			 * the 2.12.6 A/B alternates it globally. */
+			 * test pins the FULL-scale lead -- pin the scale
+			 * regardless of the firmware default. */
 			em_set_posa_scale(100);
 			em_set_motor(1);
 			host_frame_sync();
@@ -4595,17 +4595,18 @@ int main(void)
 		}
 	}
 
-	/* --- THE LEAD-SCALE ALTERNATION -----------------------------------
-	 * 600 moving status frames (~8 s of POS_A builds per 256-frame
-	 * flip): both score buckets must end up non-empty, proving the
-	 * alternation actually ran.  The servo under the harness tracks
-	 * instantly, so the forecast errors hover near zero -- only the
-	 * frame counts are the evidence. */
+	/* --- THE LEAD SCALE MUST NOT ALTERNATE ----------------------------
+	 * 2.12.6 alternated 50 %/100 % every 256 motor frames; the RETG
+	 * bucket tags came out one-sided (and the decoder mislabeled them)
+	 * and the experiment was indeterminate.  2.12.7 stays at 100: 600
+	 * moving frames must all score bucket 1 and none bucket 0. */
 	{
-		uint16_t n5, n1;
+		uint16_t n5a, n5b, n1a, n1b;
 		unsigned k;
 
-		em_set_posa_scale(50);
+		n5a = em_fcst_err_n(0);
+		n1a = em_fcst_err_n(1);
+		em_set_posa_scale(100);
 		em_set_motor(1);
 		for (k = 0; k < 600; k++) {
 			em_sample_position(5000 + k);
@@ -4613,13 +4614,16 @@ int main(void)
 			host_frame_sync();
 			em_poll();
 		}
-		em_set_posa_scale(100);
-		n5 = em_fcst_err_n(0);
-		n1 = em_fcst_err_n(1);
-		if (n5 < 200 || n1 < 200) {
-			fail("lead-scale alternation: bucket 50%% scored %u, "
-			     "bucket 100%% scored %u (want >= 200 each)",
-			     n5, n1);
+		n5b = em_fcst_err_n(0);
+		n1b = em_fcst_err_n(1);
+		/* One stale sample is legal: g_posa_bucket only updates when
+		 * the next moving POS_A is built, so the loop's first latch
+		 * still scores under the old bucket.  A real alternation
+		 * would add hundreds to bucket 0, not one. */
+		if (n1b - n1a < 200 || n5b - n5a > 1) {
+			fail("lead scale: %u new 100%% scores, %u new 50%% "
+			     "scores -- the scale must stay at 100",
+			     n1b - n1a, n5b - n5a);
 		}
 	}
 

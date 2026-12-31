@@ -1806,15 +1806,17 @@ static int16_t  g_frame_disp;     /* L[0] minus the previous L[0], per frame */
 static int32_t  g_v0_q8;          /* speed at the latch, units/ms x 256 */
 
 /* The forecast's mechanism model (em_set_forecast_model), units/ms x 256. */
-static uint8_t  g_posa_scale_pct = 100u;
+static uint8_t  g_posa_scale_pct = 50u;
 static uint8_t  g_posa_bucket;    /* the scale bucket POS_A was built under */
 /* The bucket push (wired to servo28_set_bucket by main.c; NULL in the
  * emount unit harness, which skips the stamping). */
 static void (*g_bucket_push)(uint8_t);
-/* Lead scale: 2.12.6 ran a 50 %/100 % A/B, but the RETG bucket tags were
- * mislabeled by the decoder and the 50 % storm sample was overwritten by
- * the ring -- indeterminate, no evidence of benefit.  2.12.7 stays at the
- * known 100 % baseline; the setter remains for tests. */
+/* Lead scale: 2.12.7 stayed at 100 %, but its dump showed the body
+ * re-aiming +-15-42 counts after focus lock (the servo really moving on
+ * each micro-leg -- a shot mid-leg lands soft), while the 2.12.6 dump's
+ * 50 % phase showed the body re-sending one frozen target with the
+ * mechanism motionless.  2.12.9 defaults to 50 % for that settled
+ * behaviour; the setter remains for tests. */
 
 static uint32_t g_fc_cap_q8 = 1600u;   /* 25 counts/ms = 6.25 units/ms, cruise */
 static uint32_t g_fc_sat_q8 = 2926u;   /* 45.7 counts/ms, duty 1280 */

@@ -1937,6 +1937,108 @@ static void check_servo28_retg_promote_kinds(void)
 	}
 }
 
+static uint8_t ml_seq;
+static uint32_t ml_next, ml_t0;
+static int16_t ml_first = 450;
+/* Scripted mid-leg re-aims: idx 0 = +ml_first (accepted formal; at 450 it
+ * re-arms the lockout), idx 1 = +30 while that re-armed window is live
+ * (dropped, kind MIDLOCK), idx 2 = +30 only after the window has expired
+ * (accepted formal again).  With ml_first = 399 nothing re-arms. */
+static uint8_t ml_hook(int32_t *target)
+{
+	if (ml_seq >= 3 || host_millis < ml_next) {
+		return 0;
+	}
+	ml_next = host_millis + 20;
+	if (ml_seq == 0) {
+		ml_t0 = host_millis;
+		ml_seq++;
+		*target += ml_first;
+		return 1;
+	}
+	if (ml_seq == 1) {
+		ml_seq++;
+		*target += 30;
+		return 1;
+	}
+	if (host_millis < ml_t0 + 420) {
+		return 0;
+	}
+	ml_seq++;
+	*target += 30;
+	return 1;
+}
+
+static void check_servo28_retg_midlock(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	uint32_t t;
+	uint16_t tg;
+	int16_t  dv;
+	uint8_t  kd, bk;
+	double   v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;   /* leg outlives the window */
+	cfg.retarget_min     = 12;
+	cfg.retarget         = ml_hook;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+	ml_first = 450;
+	ml_seq = 0; ml_next = 0; ml_t0 = 0;
+	servo28_move_rel(200, &cfg, &r);   /* opening delta 200 < 400: no window */
+	sim_counts_per_ms_per_duty = v;
+
+	/* Tail: FORMAL(+450), MIDLOCK(+30), FORMAL(+30) -- the mid-leg big
+	 * re-aim re-armed the window and the next opinion waited it out. */
+	uint8_t count = servo28_retg_count();
+	static const uint8_t want_kd[3] = { EM_RETG_FORMAL, EM_RETG_MIDLOCK,
+		                                EM_RETG_FORMAL };
+	static const int16_t want_dv[3] = { 450, 30, 30 };
+	for (uint8_t k = 0; k < 3; k++) {
+		if (!servo28_retg((uint8_t)(count - 3 + k), &t, &tg, &dv, &kd, &bk)
+		    || kd != want_kd[k] || dv != want_dv[k]) {
+			fail("servo28 retg midlock: tail %u kind %u delta %d "
+			     "(want kind %u delta %d)",
+			     k, kd, dv, want_kd[k], want_dv[k]);
+		}
+	}
+}
+
+static void check_servo28_retg_midlock_below_threshold(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	uint32_t t;
+	uint16_t tg;
+	int16_t  dv;
+	uint8_t  kd, bk;
+	double   v = crawl_slow();
+
+	/* Same script but the big re-aim is 399 -- below the threshold: no
+	 * re-arm, so the +30 that follows must be a plain FORMAL. */
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;
+	cfg.retarget_min     = 12;
+	cfg.retarget         = ml_hook;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+	ml_first = 399;
+	ml_seq = 0; ml_next = 0; ml_t0 = 0;
+	servo28_move_rel(200, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	uint8_t count = servo28_retg_count();
+	for (uint8_t k = 0; k < 3; k++) {
+		if (!servo28_retg((uint8_t)(count - 3 + k), &t, &tg, &dv, &kd, &bk)
+		    || kd != EM_RETG_FORMAL) {
+			fail("servo28 retg midlock 399: tail %u kind %u "
+			     "(want all FORMAL, no window re-armed)", k, kd);
+		}
+	}
+}
+
 int main(void)
 {
 	check_servo28_free_move();
@@ -1956,6 +2058,8 @@ int main(void)
 	check_servo28_smallcmd_no_lockout();
 	check_servo28_retg_log();
 	check_servo28_retg_lockout_kinds();
+	check_servo28_retg_midlock();
+	check_servo28_retg_midlock_below_threshold();
 	check_servo28_retg_promote_kinds();
 	check_abort_stops_the_move();
 	check_retarget_small_same_way();

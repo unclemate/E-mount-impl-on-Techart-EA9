@@ -194,6 +194,9 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	/* The big-command lockout horizon: formal re-aims before this
 	 * moment are dropped -- see cfg->bigcmd_threshold. */
 	uint32_t lockout_until;
+	/* Set when the window was (re-)armed by a mid-leg big re-aim rather
+	 * than the leg's opening command -- the RETG kind follows it. */
+	uint8_t  lockout_mid;
 
 	/* The reversal brake window.  Only a genuine slam goes through it now;
 	 * see cfg->reverse_brake_above. */
@@ -235,6 +238,7 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	                 && ((delta >= 0 ? delta : -delta)
 	                     >= cfg->bigcmd_threshold))
 	                ? t0 + cfg->lockout_ms : 0;
+	lockout_mid   = 0;
 
 	if (!cfg->dry) {
 		motor_attach_pins();
@@ -374,7 +378,8 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 						n_absorbed += 1;
 					}
 					retg_log(now, nt, (int16_t)change,
-					         EM_RETG_LOCKOUT);
+					         lockout_mid ? EM_RETG_MIDLOCK
+					                     : EM_RETG_LOCKOUT);
 				} else if (change > cfg->retarget_min) {
 					int16_t ns = (nt >= pos) ? 1 : -1;
 					/* Captured BEFORE leg_sign is updated.
@@ -409,6 +414,19 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					drift_ref   = nt;
 					retg_log(now, nt, (int16_t)change,
 					         EM_RETG_FORMAL);
+					/* A mid-leg re-aim as big as the
+					 * opening threshold is the storm the
+					 * leg-start lockout watches for: the
+					 * body re-framing again and again
+					 * (2.12.7 dump: +-1100 swings between
+					 * 392-count bookends).  Re-arm the
+					 * window so the next opinions wait
+					 * out this commit too. */
+						if (cfg->bigcmd_threshold
+						    && change >= cfg->bigcmd_threshold) {
+							lockout_until = now + cfg->lockout_ms;
+							lockout_mid   = 1;
+						}
 					/* A re-aim that arrives while the
 					 * mechanism is measured-stalled hands
 					 * the start kick back: at rest at a

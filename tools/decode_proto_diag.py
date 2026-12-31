@@ -496,7 +496,8 @@ def decode_trail(blob, label):
             continue
         if w[2] == RETG and w[1] >= 8:
             print(f"page {p:2d}  {tag}  (written at {w[3]} ms)")
-            kd_names = {0: "formal", 1: "lockout-drop", 2: "promote"}
+            kd_names = {0: "formal", 1: "lockout-drop", 2: "promote",
+                        3: "midlock-drop"}
             prev = None
             for k in range(12):
                 a = w[4 + k]

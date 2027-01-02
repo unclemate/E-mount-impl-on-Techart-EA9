@@ -521,7 +521,7 @@ void servo28_move_rel(int32_t delta_counts, const struct servo_cfg *cfg,
 #define EM_RETG_FORMAL   0u
 #define EM_RETG_LOCKOUT  1u
 #define EM_RETG_PROMOTE  2u
-#define EM_RETG_MIDLOCK  3u   /* dropped in a window a mid-leg big re-aim re-armed */
+#define EM_RETG_MIDLOCK  3u   /* 2.12.8-2.12.10 mid-leg re-armed drop; no longer produced since 2.12.11, kept for old dumps */
 #define EM_RETG_LEGSTART 4u   /* leg opened, lockout NOT armed */
 #define EM_RETG_LEGLOCK  5u   /* leg opened, lockout armed (|delta| >= threshold) */
 void servo28_set_bucket(uint8_t b);   /* the lead-scale bucket, per POS_A frame */

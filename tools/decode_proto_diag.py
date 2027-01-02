@@ -29,7 +29,7 @@ MAGIC = 0x544F5250
 # run when the firmware went to format 2 and this constant did not -- the boot
 # tally said the run had reached PA23 while its slot decoded as empty.
 # Acceptance is a range; per-field meaning is gated separately, where it changed.
-FORMATS = (1, 2, 3, 4, 5, 6, 7, 8, 9)
+FORMATS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 FORMAT_LATEST = max(FORMATS)
 # Format-6 pages written by the d66ad22..(format-7 bump) builds carry the
 # trace-pair FOCS layout under the old format word; --f6-trace decodes them.
@@ -497,7 +497,8 @@ def decode_trail(blob, label):
         if w[2] == RETG and w[1] >= 8:
             print(f"page {p:2d}  {tag}  (written at {w[3]} ms)")
             kd_names = {0: "formal", 1: "lockout-drop", 2: "promote",
-                        3: "midlock-drop"}
+                        3: "midlock-drop", 4: "leg-start",
+                        5: "leg-start+lock"}
             prev = None
             for k in range(12):
                 a = w[4 + k]
@@ -505,12 +506,19 @@ def decode_trail(blob, label):
                 if kd == 7:
                     break            # the writer's empty-slot sentinel
                 # the bucket bit only exists on format >= 9 pages; bit0 set
-                # = bucket 1 = scale 100 % (emount.c: scale >= 75 -> bucket 1)
-                lead = (f" [lead {sc}]" if (sc := "100 %" if a & 1 else "50 %")
-                        else "") if w[1] >= 9 else ""
+                # = bucket 1 = scale 100 % (emount.c: scale >= 75 -> bucket 1).
+                # format >= 10 adds a 2-bit leg id in bits 2:1.
+                lead = ""
+                if w[1] >= 9:
+                    sc = "100 %" if a & 1 else "50 %"
+                    lead = (f" [lead {sc} leg {(a >> 1) & 3}]"
+                            if w[1] >= 10 else f" [lead {sc}]")
                 trel = (a >> 19) & 0xFFF
                 tgt = (a >> 6) & 0x1FFF
-                dv = f" ({tgt - prev:+d})" if prev is not None else ""
+                # leg-start events open a new leg: the difference against the
+                # previous leg's last target is not a commanded delta.
+                dv = (f" ({tgt - prev:+d})"
+                      if prev is not None and kd not in (4, 5) else "")
                 print(f"         t+{trel:d} ms target {tgt}{dv} "
                       f"{kd_names.get(kd, f'?{kd}')}{lead}")
                 prev = tgt

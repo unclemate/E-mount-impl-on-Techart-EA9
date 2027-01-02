@@ -1289,7 +1289,7 @@ static void shutdown_park(void)
 					continue;          /* the 0x34 log owns this page */
 				}
 				/* Unused slots carry kind 7 -- unreachable by a real
-				 * event (kinds 0-2), so the decoder can tell an empty
+				 * event (kinds 0-5), so the decoder can tell an empty
 				 * slot from a legit target-0 event.  Kind 7 << 3. */
 				for (i = 0; i < 16; i++) {
 					w2[i] = 0x38u;
@@ -1319,7 +1319,7 @@ static void shutdown_park(void)
 					w2[4 + k] = ((trel & 0xFFFu) << 19)
 					            | ((tg & 0x1FFFu) << 6)
 					            | ((kd & 7u) << 3)
-					            | (bk & 1u);
+					            | (bk & 7u);
 					inpage++;
 				}
 				if (inpage) {

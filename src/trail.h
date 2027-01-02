@@ -22,7 +22,7 @@
  * carry its counters (bytes skipped, frames rejected, request queue) instead
  * of window sizes and truncations, which no longer exist; FAIL w[13] high half
  * is the bytes received by the end of the first window, not inside it. */
-#define EM_DIAG_FORMAT  9u   /* 9: the FHIS forecast score split by lead scale */
+#define EM_DIAG_FORMAT  10u  /* 10: RETG events carry 2-bit leg id + leg-start kinds */
 
 #define TAG_IDLOG       0x49444C47u
 #define TAG_NORM        0x4E4F524Du

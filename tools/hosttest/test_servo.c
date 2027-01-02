@@ -2039,6 +2039,58 @@ static void check_servo28_retg_midlock_below_threshold(void)
 	}
 }
 
+static void check_servo28_retg_legstart(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	uint32_t t;
+	uint16_t tg;
+	int16_t  dv;
+	uint8_t  kd, bk;
+	double   v = crawl_slow();
+
+	/* Two legs: first opens small (200 < 400 -> kind 4 LEGSTART),
+	 * second opens big (800 >= 400 -> kind 5 LEGLOCK).  Leg id must
+	 * advance (mod 4) between them, and the opening event carries the
+	 * commanded delta. */
+	sim_reset();
+	sim_counts_per_ms_per_duty = v;
+	cfg.retarget         = NULL;
+	cfg.bigcmd_threshold = 400;
+	cfg.lockout_ms       = 350;
+
+	servo28_move_rel(200, &cfg, &r);
+	uint8_t c1 = servo28_retg_count();
+	if (c1 < 1) {
+		fail("servo28 retg legstart: no event after leg 1");
+		return;
+	}
+	uint8_t leg1 = 99;
+	if (!servo28_retg((uint8_t)(c1 - 1), &t, &tg, &dv, &kd, &bk)
+	    || kd != EM_RETG_LEGSTART || dv != 200) {
+		fail("servo28 retg legstart: leg 1 kind %u delta %d "
+		     "(want kind 4 delta 200)", kd, dv);
+	}
+	leg1 = bk >> 1;
+
+	servo28_move_rel(800, &cfg, &r);
+	/* The ring may already be saturated at DEPTH by earlier tests, so
+	 * read the tail entry rather than comparing counts. */
+	uint8_t c2 = servo28_retg_count();
+	uint8_t leg2 = 99;
+	if (!c2 || !servo28_retg((uint8_t)(c2 - 1), &t, &tg, &dv, &kd, &bk)
+	    || kd != EM_RETG_LEGLOCK || dv != 800) {
+		fail("servo28 retg legstart: leg 2 kind %u delta %d "
+		     "(want kind 5 delta 800)", kd, dv);
+	}
+	leg2 = bk >> 1;
+
+	if (leg2 != ((leg1 + 1u) & 3u)) {
+		fail("servo28 retg legstart: leg id %u -> %u (want +1 mod 4)",
+		     leg1, leg2);
+	}
+}
+
 int main(void)
 {
 	check_servo28_free_move();
@@ -2060,6 +2112,7 @@ int main(void)
 	check_servo28_retg_lockout_kinds();
 	check_servo28_retg_midlock();
 	check_servo28_retg_midlock_below_threshold();
+	check_servo28_retg_legstart();
 	check_servo28_retg_promote_kinds();
 	check_abort_stops_the_move();
 	check_retarget_small_same_way();

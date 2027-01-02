@@ -4598,15 +4598,15 @@ int main(void)
 	/* --- THE LEAD SCALE MUST NOT ALTERNATE ----------------------------
 	 * 2.12.6 alternated 50 %/100 % every 256 motor frames; the RETG
 	 * bucket tags came out one-sided (and the decoder mislabeled them)
-	 * and the experiment was indeterminate.  2.12.9 stays at 50: 600
-	 * moving frames must all score bucket 0 and none bucket 1. */
+	 * and the experiment was indeterminate.  2.12.10 is back at 100:
+	 * 600 moving frames must all score bucket 1 and none bucket 0. */
 	{
 		uint16_t n5a, n5b, n1a, n1b;
 		unsigned k;
 
 		n5a = em_fcst_err_n(0);
 		n1a = em_fcst_err_n(1);
-		em_set_posa_scale(50);
+		em_set_posa_scale(100);
 		em_set_motor(1);
 		for (k = 0; k < 600; k++) {
 			em_sample_position(5000 + k);
@@ -4619,11 +4619,11 @@ int main(void)
 		/* One stale sample is legal: g_posa_bucket only updates when
 		 * the next moving POS_A is built, so the loop's first latch
 		 * still scores under the old bucket.  A real alternation
-		 * would add hundreds to bucket 1, not one. */
-		if (n5b - n5a < 200 || n1b - n1a > 1) {
-			fail("lead scale: %u new 50%% scores, %u new 100%% "
-			     "scores -- the scale must stay at 50",
-			     n5b - n5a, n1b - n1a);
+		 * would add hundreds to bucket 0, not one. */
+		if (n1b - n1a < 200 || n5b - n5a > 1) {
+			fail("lead scale: %u new 100%% scores, %u new 50%% "
+			     "scores -- the scale must stay at 100",
+			     n1b - n1a, n5b - n5a);
 		}
 	}
 

@@ -518,10 +518,12 @@ void servo28_move_rel(int32_t delta_counts, const struct servo_cfg *cfg,
  * Micro-absorbs are not logged (they are the noise floor).  The host
  * tests assert on the tail relative to the count before the leg, the
  * way the park-time RETG page writer will. */
-#define EM_RETG_FORMAL  0u
-#define EM_RETG_LOCKOUT 1u
-#define EM_RETG_PROMOTE 2u
-#define EM_RETG_MIDLOCK 3u   /* dropped in a window a mid-leg big re-aim re-armed */
+#define EM_RETG_FORMAL   0u
+#define EM_RETG_LOCKOUT  1u
+#define EM_RETG_PROMOTE  2u
+#define EM_RETG_MIDLOCK  3u   /* dropped in a window a mid-leg big re-aim re-armed */
+#define EM_RETG_LEGSTART 4u   /* leg opened, lockout NOT armed */
+#define EM_RETG_LEGLOCK  5u   /* leg opened, lockout armed (|delta| >= threshold) */
 void servo28_set_bucket(uint8_t b);   /* the lead-scale bucket, per POS_A frame */
 uint8_t servo28_retg_count(void);
 uint8_t servo28_retg(uint8_t idx, uint32_t *t_ms, uint16_t *target,

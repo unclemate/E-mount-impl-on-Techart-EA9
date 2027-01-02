@@ -76,10 +76,12 @@ static struct {
 	int16_t  delta;
 	uint8_t  kind;
 	uint8_t  bucket;   /* the lead-scale bucket stamped on this event */
+	uint8_t  leg;      /* leg sequence mod 4, for boundary detection */
 } retg_ring[SERVO28_RETG_DEPTH];
 static uint8_t retg_head;   /* next write slot */
 static uint8_t retg_count;  /* saturates at SERVO28_RETG_DEPTH */
 static uint8_t retg_bucket; /* the lead-scale bucket, pushed per POS_A frame */
+static uint8_t retg_leg;    /* increments once per servo28_move_rel */
 
 static void retg_log(uint32_t now, uint16_t target, int16_t delta,
                      uint8_t kind)
@@ -90,6 +92,7 @@ static void retg_log(uint32_t now, uint16_t target, int16_t delta,
 	retg_ring[retg_head].delta  = delta;
 	retg_ring[retg_head].kind   = kind;
 	retg_ring[retg_head].bucket = retg_bucket;
+	retg_ring[retg_head].leg    = retg_leg & 3u;
 	retg_head = (uint8_t)((retg_head + 1u) % SERVO28_RETG_DEPTH);
 	if (retg_count < SERVO28_RETG_DEPTH) {
 		retg_count++;
@@ -119,7 +122,10 @@ uint8_t servo28_retg(uint8_t idx, uint32_t *t_ms, uint16_t *target,
 	*target = retg_ring[idx].target;
 	*delta  = retg_ring[idx].delta;
 	*kind   = retg_ring[idx].kind;
-	*bucket = retg_ring[idx].bucket;
+	/* Low bits carry bucket (bit 0) and leg id (bits 2:1); the trail
+	 * writer packs all three into the event word. */
+	*bucket = (uint8_t)(retg_ring[idx].bucket
+	                    | (retg_ring[idx].leg << 1));
 	return 1;
 }
 
@@ -239,6 +245,12 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	                     >= cfg->bigcmd_threshold))
 	                ? t0 + cfg->lockout_ms : 0;
 	lockout_mid   = 0;
+	/* Record the leg opening itself: the next dump needs explicit leg
+	 * boundaries (Fable audit 2027-01-02) and the armed/unarmed state
+	 * to make midlock attribution decidable. */
+	retg_leg++;
+	retg_log(t0, (uint16_t)target, (int16_t)delta,
+	         lockout_until ? EM_RETG_LEGLOCK : EM_RETG_LEGSTART);
 
 	if (!cfg->dry) {
 		motor_attach_pins();

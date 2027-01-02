@@ -174,6 +174,9 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 	 * it. */
 	int16_t  leg_sign  = (delta >= 0) ? 1 : -1;
 	uint32_t t_leg     = t0;
+	/* Anchor for the churn deadline: latched once when n_retarget first
+	 * reaches churn_retargets, never reset by later re-aims (2.12.12). */
+	uint32_t t_churn   = 0;
 	uint8_t  n_retarget = 0;
 
 	/* THE CONTROLLER'S OWN STATE. */
@@ -406,6 +409,10 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 					}
 					out->retargets = n_retarget;
 					out->target    = target;
+					if (!t_churn && cfg->churn_retargets
+					    && n_retarget >= cfg->churn_retargets) {
+						t_churn = now;
+					}
 
 					if (reversed) {
 						rebase   = 1;
@@ -564,16 +571,14 @@ void servo28_move_rel(int32_t delta, const struct servo_cfg *cfg,
 			break;
 		}
 
-		/* The deadline, scaled by churn: every formal re-aim resets
-		 * t_leg, so a body re-aiming every ~32 ms would otherwise
-		 * keep one leg alive far past timeout_ms.  Once it has
-		 * re-aimed churn_retargets times, the leg owes completion
-		 * within churn_timeout_ms of its last re-aim -- the body
-		 * sends its next target 20-90 ms later anyway. */
-		if ((uint32_t)(now - t_leg) >=
-		    (n_retarget >= cfg->churn_retargets
-		         ? cfg->churn_timeout_ms
-		         : cfg->timeout_ms)) {
+		/* The deadline, scaled by churn: once the leg has entered churn
+		 * (churn_retargets formal re-aims), it owes completion within
+		 * churn_timeout_ms of THAT moment -- later re-aims reset t_leg
+		 * but not t_churn, so a body oscillating every 20-90 ms cannot
+		 * keep the leg alive past the budget (2.12.12). */
+		if ((cfg->churn_retargets && t_churn
+		     && (uint32_t)(now - t_churn) >= cfg->churn_timeout_ms)
+		    || (uint32_t)(now - t_leg) >= cfg->timeout_ms) {
 			out->outcome = SERVO_TIMEOUT;
 			break;
 		}

@@ -2055,6 +2055,49 @@ static void check_servo28_retg_legstart(void)
 	}
 }
 
+/* The churn deadline must count from when the leg ENTERED churn (the 3rd
+ * formal re-aim), not from the last one: a body re-aiming every 30 ms
+ * resets t_leg forever, which is how 2.12.11 still had 1.1-1.5 s / 35-rt
+ * legs on A7C2.  With continuous re-aims the leg must still time out
+ * ~700 ms after the 3rd re-aim, never run to total_ms. */
+static uint32_t churn_flood_next;
+static uint8_t churn_flood_hook(int32_t *target)
+{
+	if (host_millis < churn_flood_next) {
+		return 0;
+	}
+	churn_flood_next = host_millis + 30;
+	*target += (churn_calls++ & 1) ? -40 : 40;   /* oscillate +-40 */
+	return 1;
+}
+
+static void check_servo28_churn_deadline_not_reset(void)
+{
+	struct servo_cfg    cfg = p28();
+	struct servo_result r;
+	double v = crawl_slow();
+
+	sim_reset();
+	sim_counts_per_ms_per_duty = v / 40.0;   /* slow crawl: never arrives */
+	churn_calls = 0; churn_flood_next = 0;
+	cfg.retarget = churn_flood_hook;
+	servo28_move_rel(2000, &cfg, &r);
+	sim_counts_per_ms_per_duty = v;
+
+	if (r.outcome != SERVO_TIMEOUT) {
+		fail("servo28 churn not-reset: %s (want TIMEOUT)",
+		     NAME[r.outcome]);
+	}
+	if (r.ms > 1000) {
+		fail("servo28 churn not-reset: %u ms -- formal re-aims kept "
+		     "resetting the deadline (3rd re-aim ~90 ms + 700 ms "
+		     "budget)", r.ms);
+	}
+	if (r.retargets < 3) {
+		fail("servo28 churn not-reset: only %u retargets", r.retargets);
+	}
+}
+
 int main(void)
 {
 	check_servo28_free_move();
@@ -2064,6 +2107,7 @@ int main(void)
 	check_servo28_retarget_restart();
 	check_servo28_churn_deadline();
 	check_servo28_churn_needs_three();
+	check_servo28_churn_deadline_not_reset();
 	check_servo28_absorb_promotes();
 	check_servo28_pingpong_no_promote();
 	check_servo28_promote_deadline_neutral();
